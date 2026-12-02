@@ -1,16 +1,10 @@
-# Dependency overrides
+# Dependency override history
 
-`@elgato/utils` 0.6.2 declares Zod 3, which includes an affected version of
-the Zod 4 mini API used by that package. LimitBeacon overrides only this
+`@elgato/utils` 0.6.2 declared Zod 3, which included an affected version of
+the Zod 4 mini API used by that package. LimitBeacon previously overrode this
 dependency to Zod 4.6.6 to address
 [GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5).
 
-This override is outside Elgato's declared dependency range. Elgato's current
-utility modules import `zod/v4-mini`, which Zod 4.6.6 exports. The project's
-Node 24 checks, SDK lifecycle contract, and package validation must pass with
-the locked override. These checks do not replace Windows, physical-device, or
-future SDK compatibility testing.
-
-Reassess this override whenever the Stream Deck SDK or Elgato utils changes.
-Remove it when upstream provides a compatible fixed dependency, then rerun the
-dependency audit and all supported-platform checks.
+The override was outside Elgato's declared range. Stream Deck SDK 3.0.7 uses
+`@elgato/utils` 0.7.1, which declares Zod 4.6.7 or later. The override is no
+longer needed; the lockfile resolves Zod 4.6.7 within the upstream range.

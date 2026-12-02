@@ -17,18 +17,13 @@
     "check": "npm run typecheck && npm test && node scripts/check-generated.mjs && streamdeck validate com.jelicanin.limitbeacon.sdPlugin"
   },
   "dependencies": {
-    "@elgato/streamdeck": "^3.0.4"
+    "@elgato/streamdeck": "^3.0.7"
   },
   "devDependencies": {
-    "@elgato/cli": "^1.10.4",
-    "@types/node": "^24.19.2",
+    "@elgato/cli": "^1.10.6",
+    "@types/node": "^24.19.4",
     "esbuild": "^0.28.1",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
-  },
-  "overrides": {
-    "@elgato/utils": {
-      "zod": "4.6.6"
-    }
   }
 }
