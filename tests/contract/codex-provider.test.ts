@@ -240,6 +240,35 @@ test("a timed out client is closed and the next refresh reconnects", async (t) =
   assert.equal(starts, 2);
 });
 
+test("an upstream failure closes the client so the next refresh reconnects", async (t) => {
+  const failed = new FakeRpcClient([new JsonlRpcRemoteError(-32603, "Upstream request failed")]);
+  const recovered = new FakeRpcClient([await fixture("direct.json")]);
+  let starts = 0;
+  const provider = new CodexAppServerProvider({ createClient: async () => ++starts === 1 ? failed : recovered });
+  t.after(() => provider.close());
+
+  await assert.rejects(provider.read(), (error: unknown) =>
+    error instanceof CodexProviderError && error.code === "CODEX_UNAVAILABLE");
+  assert.equal(failed.closeCount, 1);
+  assert.equal(defaultSnapshot(await provider.read()).fiveHour?.usedPercent, 24);
+  assert.equal(starts, 2);
+});
+
+test("a sign-in error does not restart the client", async (t) => {
+  const rpc = new FakeRpcClient([
+    new JsonlRpcRemoteError(-32600, "Codex account authentication required to read rate limits"),
+    await fixture("direct.json"),
+  ]);
+  let starts = 0;
+  const provider = new CodexAppServerProvider({ createClient: async () => { starts++; return rpc; } });
+  t.after(() => provider.close());
+  await assert.rejects(provider.read(), (error: unknown) =>
+    error instanceof CodexProviderError && error.code === "SIGN_IN_REQUIRED");
+  assert.equal(defaultSnapshot(await provider.read()).fiveHour?.usedPercent, 24);
+  assert.equal(starts, 1);
+  assert.equal(rpc.closeCount, 0);
+});
+
 test("a later read can try again after a failed restart", async (t) => {
   const processError = new JsonlRpcProcessError("process exited", 17, "PROCESS_EXITED");
   const clients = [
