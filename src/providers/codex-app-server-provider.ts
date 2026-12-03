@@ -123,7 +123,12 @@ export class CodexAppServerProvider implements UsageProvider {
           }
           throw unavailableError("Codex App Server stopped repeatedly");
         }
-        throw mapProviderError(error);
+        const mapped = mapProviderError(error);
+        if (error instanceof JsonlRpcRemoteError && mapped instanceof CodexProviderError && mapped.code === "CODEX_UNAVAILABLE") {
+          await this.#discardClient(client);
+          this.#assertCurrent(generation);
+        }
+        throw mapped;
       }
     }
 
