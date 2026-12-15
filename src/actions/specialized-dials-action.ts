@@ -28,6 +28,7 @@ import {
   type SpecializedDialViewModel,
 } from "../render/specialized-dial-renderer.js";
 import {
+  isUsageBlocked,
   sameUsageContext,
   type TokenUsageServiceState,
   type UsageService,
@@ -307,7 +308,7 @@ export function buildCreditsCards(snapshot: UsageSnapshot | null, collection?: U
   if (reset !== null) {
     cards.push(statCard("reset", "RESET CREDITS", String(reset), "AVAILABLE"));
   }
-  if (collection?.ordinaryUsageAllowed === false || health?.ordinaryUsageAllowed === false) {
+  if (isUsageBlocked({ snapshot, collection })) {
     cards.unshift({ id: "blocked", kind: "stat", label: "ACCOUNT STATUS", value: "USAGE BLOCKED", detail: "CHECK CODEX", tone: "critical" });
   } else if (health?.spendControlReached === true || health?.rateLimitReachedType != null) {
     cards.push({ id: "reached", kind: "stat", label: "ACCOUNT STATUS", value: "LIMIT REACHED", detail: "CHECK CODEX", tone: "critical" });

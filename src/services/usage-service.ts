@@ -471,7 +471,10 @@ export function sameUsageContext(previous: UsageServiceState, next: UsageService
     && (groupId !== "" || previous.collection?.defaultGroupId === next.collection?.defaultGroupId);
 }
 
-export function isUsageBlocked(state: UsageServiceState): boolean {
+export function isUsageBlocked(state: {
+  snapshot: UsageSnapshot | null;
+  collection?: UsageCollection | undefined;
+}): boolean {
   return state.collection?.ordinaryUsageAllowed === false
     || state.snapshot?.accountHealth.ordinaryUsageAllowed === false;
 }

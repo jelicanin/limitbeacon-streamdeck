@@ -126,7 +126,3 @@ function svg(content: string): string {
 function meterWidth(percent: number): string {
   return String(Math.round(percent * 12) / 10);
 }
-
-function ringDash(percent: number, radius: number): string {
-  return String(Math.round((2 * Math.PI * radius * percent) / 100 * 10) / 10);
-}
