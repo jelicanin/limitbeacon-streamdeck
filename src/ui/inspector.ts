@@ -44,6 +44,7 @@ const keySettingNames = new Set([
 const defaults = normalizeConnectionSettings(undefined);
 let connection: Partial<ConnectionSettings> | undefined;
 let pendingConnection: Partial<ConnectionSettings> = {};
+let editingExecutable = false;
 const DIAL_ACTION_ID = "com.jelicanin.limitbeacon.limit-browser";
 const SPECIALIZED_DIALS = new Map([
   ["com.jelicanin.limitbeacon.daily-tokens", {
@@ -76,6 +77,7 @@ window.connectElgatoStreamDeckSocket = (port, inspectorId, registerEvent, info, 
   propertyInspectorId = inspectorId;
   connection = undefined;
   pendingConnection = {};
+  editingExecutable = false;
   const action = readActionInfo(actionInfo);
   actionId = action.id;
   isBrowserDialInspector = action.id === DIAL_ACTION_ID;
@@ -128,6 +130,25 @@ for (const link of document.querySelectorAll<HTMLAnchorElement>("[data-open-url]
   });
 }
 
+// Keep the draft and caret in the input until the user commits the edit.
+form.addEventListener("input", (event) => {
+  if (event.target instanceof HTMLInputElement && event.target.name === "codexExecutable") {
+    editingExecutable = true;
+  }
+});
+
+// Clearing a draft back to its initial empty value can leave focus without a change event.
+form.addEventListener("focusout", (event) => {
+  if (editingExecutable && event.target instanceof HTMLInputElement && event.target.name === "codexExecutable") {
+    commitExecutable(event.target.value);
+  }
+});
+
+function commitExecutable(value: string): void {
+  editingExecutable = false;
+  saveGlobalEdit({ codexExecutable: value });
+}
+
 form.addEventListener("change", (event) => {
   const name = event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement
     ? event.target.name
@@ -135,8 +156,8 @@ form.addEventListener("change", (event) => {
   if (name === "refreshMinutes" || name === "codexExecutable") {
     const value = new FormData(form).get(name);
     if (typeof value !== "string") return;
-    const edit = name === "refreshMinutes" ? { refreshMinutes: Number(value) } : { codexExecutable: value };
-    saveGlobalEdit(edit);
+    if (name === "codexExecutable") commitExecutable(value);
+    else saveGlobalEdit({ refreshMinutes: Number(value) });
     return;
   }
   if (name === "limitGroupId") selectedGroupId = groupSelect.value;
@@ -271,7 +292,7 @@ function saveGlobalEdit(edit: Partial<ConnectionSettings>): void {
 
 function flushGlobalEdits(): void {
   // The host replaces the entire record. Never fill loading or broken fields with defaults.
-  if (!connection || Object.keys(pendingConnection).length === 0) return;
+  if (editingExecutable || !connection || Object.keys(pendingConnection).length === 0) return;
   const updated = { ...connection, ...pendingConnection };
   if (updated.refreshMinutes === undefined || updated.codexExecutable === undefined) return;
   connection = updated;
@@ -297,7 +318,7 @@ function setGlobalForm(raw: unknown): void {
   }
   const draft = { ...connection, ...pendingConnection };
   setField("refreshMinutes", draft.refreshMinutes ?? "");
-  setField("codexExecutable", draft.codexExecutable ?? "");
+  if (!editingExecutable) setField("codexExecutable", draft.codexExecutable ?? "");
   flushGlobalEdits();
 }
 

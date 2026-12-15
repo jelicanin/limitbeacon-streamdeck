@@ -100,7 +100,7 @@ function setup(actionName = "codex-limits", settings: object = {}, markup = html
   if (!deferGlobals) receiveSettings("didReceiveGlobalSettings", {});
   return {
     byId, sent, nodes, receiveSettings,
-    change(name: string, value: string) {
+    change(name: string, value: string, eventType: "input" | "change" | "focusout" = "change") {
       const field = form.elements.namedItem(name);
       assert.ok(field, `Missing control: ${name}`);
       const input = field instanceof RadioList || field.getAttribute("type") === "radio"
@@ -109,7 +109,7 @@ function setup(actionName = "codex-limits", settings: object = {}, markup = html
         : field;
       assert.ok(input, `Missing option: ${name}=${value}`);
       field.value = value;
-      const event = new Event("change");
+      const event = new Event(eventType);
       Object.defineProperty(event, "target", {value: input});
       form.dispatchEvent(event);
     },
@@ -271,6 +271,47 @@ test("account changes clear group names even when the next refresh fails", async
     assert.equal(menu.value, "team");
     assert.deepEqual(labels(menu), ["Automatic", "Selected group (unavailable)"]);
   }
+});
+
+for (const [draft, confirmation] of [["/example/new", "change"], ["", "focusout"]] as const) {
+  test(`an executable draft survives settings arriving before ${confirmation}`, () => {
+    const host = setup("limit-browser", {}, html, true);
+    const start = host.sent.length;
+    const field = host.nodes.find(node => node.name === "codexExecutable")!;
+    host.byId("advanced-tab").click();
+    field.focus();
+    host.change(field.name, "/example/n", "input");
+    host.change(field.name, draft, "input");
+    host.receiveSettings("didReceiveGlobalSettings", { refreshMinutes: -1 });
+    assert.equal(field.value, draft);
+    host.receiveSettings("didReceiveGlobalSettings", { refreshMinutes: 30, codexExecutable: "/example/old" });
+    assert.equal(field.value, draft);
+    assert.deepEqual(host.sent.slice(start), []);
+    host.change(field.name, field.value, confirmation);
+    if (confirmation === "change") host.change(field.name, field.value, "focusout");
+    assert.deepEqual(host.sent.slice(start), [{
+      event: "setGlobalSettings", context: "inspector-1",
+      payload: { refreshMinutes: 30, codexExecutable: draft },
+    }]);
+    host.receiveSettings("didReceiveGlobalSettings", { refreshMinutes: 15, codexExecutable: "/example/next" });
+    assert.equal(field.value, "/example/next");
+    assert.equal(host.sent.length, start + 1);
+  });
+}
+
+test("an interval edit and unfinished path wait for one confirmation", () => {
+  const host = setup("codex-limits", {}, html, true);
+  const start = host.sent.length;
+  host.change("refreshMinutes", "15");
+  host.change("codexExecutable", "/example/new", "input");
+  host.receiveSettings("didReceiveGlobalSettings", { refreshMinutes: 30, codexExecutable: "/example/old" });
+  assert.equal(host.nodes.find(node => node.name === "codexExecutable")?.value, "/example/new");
+  assert.deepEqual(host.sent.slice(start), []);
+  host.change("codexExecutable", "/example/new");
+  assert.deepEqual(host.sent.slice(start), [{
+    event: "setGlobalSettings", context: "inspector-1",
+    payload: { refreshMinutes: 15, codexExecutable: "/example/new" },
+  }]);
 });
 
 test("early interval edits wait for global settings and preserve the host's executable override", () => {
