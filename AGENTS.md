@@ -1,25 +1,21 @@
-# LimitBeacon project rules
+# LimitBeacon
 
 ## Scope and approval
 
-- This repository is `jelicanin/limitbeacon-streamdeck`. Distribution channels are GitHub Releases and the Elgato Marketplace. Confirm the checkout, branch, version, and intended channel before release work.
-- Read [RELEASING.md](RELEASING.md) before preparing a package, release, or Marketplace handoff.
-- Present a concrete plan and obtain approval before making changes. A direct request to prepare local changes authorizes that preparation only. Show the resulting diff before requesting publication approval.
-- Commit, push, PR creation, PR merge, tag creation/push, GitHub Release publication, and Marketplace submission require explicit approval covering those specific operations. One approval may cover several named operations; do not ask again within an already approved scope. Never infer publication approval from approval to test or prepare a package.
-- Do not post GitHub comments or other external messages without explicit authorization. Preserve unrelated work. Keep assistant-only plans and verification records in gitignored `.local/`.
+- Confirm the checkout and branch for `jelicanin/limitbeacon-streamdeck`. Preserve unrelated work. Keep private plans and verification records in the ignored `.local/` directory.
+- Present a concrete plan before editing. A direct request for local changes authorizes local preparation only. Otherwise obtain approval first.
+- Show the diff and local results before requesting publication approval. Commit, push, PR creation, merge, tag creation, tag push, GitHub Release publication and Marketplace submission each require explicit approval. One approval can cover multiple named operations. Never post comments or other external messages without authorization.
 
-## Release closure
+## Making changes
 
-- Every release handoff must account for the reviewed commit, local checks, PR review/CI, merged-commit CI, annotated remote tag, GitHub Release, installer checksum, and Marketplace handoff. Use the checklist in RELEASING.md; no silent omissions.
-- If a required step lacks approval, finish the authorized preparation, show the exact version, commit, assets, and proposed operation, then ask for that approval. Do not stop at a package and describe the release as complete.
-- If the user reports a Marketplace upload or publication, reconcile that exact version against its GitHub tag, Release, and installer. Report any gap and request the missing authorization; never silently leave the channels inconsistent.
-- A local package, successful CI, merged PR, published GitHub Release, Marketplace submission, and Marketplace publication are separate facts. State only what the available evidence proves, with links or file paths and the verification date.
-- Public release notes describe features, fixes, compatibility, and known product limitations. Keep submission/review status in the private release record and user handoff, not in public release notes unless requested.
-- Never move an existing release tag, replace published installer bytes, invent a historical date, or reuse a published version for changed code. Follow the historical-release rules in RELEASING.md.
+- For quota selection or display states, read the [glossary](GLOSSARY.md). An explicit selection must never silently switch groups or windows. A missing reading and 0% remaining have different meanings.
+- For Codex data, caching, logging or inspector messages, follow [Privacy](PRIVACY.md). Use synthetic fixtures. Account identifiers stay in memory and out of logs, displays and inspector messages.
+- Use Node.js 24 and the committed lockfile. Choose a [focused test](CONTRIBUTING.md#run-a-focused-check) that observes the result through the caller's interface. Run `npm run check` on macOS and Windows or `npm run check:portable` on Linux. Apply the relevant global security checks before Git operations.
+- Report automated checks, previews, live Codex checks and physical device acceptance separately. A Neo preview cannot establish hardware acceptance.
+- Use English for checked-in documentation, comments and release notes. Write Croatian, Serbian and Bosnian replies in Latin script unless Cyrillic is requested.
 
-## Verification and presentation
+## Distribution
 
-- Use Node.js 24 and the committed lockfile. The local gates are `npm run check` on macOS/Windows and `npm run check:portable` on Linux. Apply the global security-scan requirements before the relevant Git operations.
-- Report automated checks, local previews, live Codex integration checks, and physical-device acceptance separately. A Neo preview does not prove physical Neo acceptance.
-- Promo images must match implemented behavior: one usage window, one percentage, and one progress indicator per key. Identify mockups and obtain visual approval before publication.
-- Checked-in documentation, comments, and release notes are English. User-facing Croatian/Serbian/Bosnian replies use Latin script unless explicitly requested otherwise.
+- Before packaging, releasing or handling a Marketplace update, confirm the version and channel and follow [RELEASING.md](RELEASING.md) through its evidence checklist. Report each stage separately with dated evidence. For missing approvals, finish authorized work and present the exact version, commit, assets and outstanding action.
+- Reconcile any reported Marketplace upload or publication with that version's GitHub tag, Release and installer. Report gaps and request missing authorization. Preserve tags, published bytes and actual dates. Changed code requires a new version.
+- Keep submission status private unless explicitly requested. Promo images must show one quota window, one percentage and one indicator per key. Label mockups and obtain visual approval before publication.

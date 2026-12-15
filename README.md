@@ -29,6 +29,7 @@ Press a key for an immediate refresh. Automatic updates, connection management, 
 - Credits and spend information when available for the signed-in account
 - Smooth directional transitions while browsing dial cards
 - Clear warning, critical, stale, loading, and sign-in states
+- Stale readings show how long ago they were last updated
 
 ![LimitBeacon displays available usage windows without inventing missing data](docs/assets/limitbeacon-limits.png)
 
@@ -59,9 +60,13 @@ Every action's Property Inspector shows its connection status, the last successf
 
 In **General → Limit group**, choose which group each **Codex Limits** key, **Limit Browser** dial, or **Neo Limits** Infobar displays. Two actions can show different groups while sharing one connection and refresh cycle. **Automatic** preserves the default Codex view for existing profiles; if it is unavailable, it uses the legacy view or a deterministically selected available group.
 
-Only groups returned by your account are offered. An explicitly selected group that disappears shows **Group unavailable** and stays selected until it returns or you choose another group. Invalid data retains only that group's last good values with a **STALE** label. Window labels follow the durations reported by Codex.
+Only groups returned by your account are offered. An explicitly selected group that disappears shows **Group unavailable** and stays selected until it returns or you choose another group. Window labels follow the durations reported by Codex.
+
+If a group returns invalid data, LimitBeacon can show its last good values as **STALE** only when Codex identifies the same account on both reads. Without a matching account and a previous reading for that group, the group is unavailable.
 
 Daily Tokens and Activity Stats remain account-wide. Credits & Spend continues to use the automatic group's credit and spend data, plus account-wide reset credits; values from separate groups are never added together.
+
+The **Reset credits** card can show a fresh count even when the group's balance is stale or unavailable. The Property Inspector follows the selected card's last successful update. A reported count of zero appears as **0**. If the response omits the count or supplies an invalid value, the card is hidden.
 
 <table>
   <tr>
@@ -114,7 +119,7 @@ npm run build
 npx streamdeck restart com.jelicanin.limitbeacon
 ```
 
-Add **Codex Limits** to a Stream Deck key. Press the key to refresh immediately. Display and alert settings belong to that key, while connection and refresh settings are shared by the plugin.
+Add **Codex Limits** to a Stream Deck key. Press the key to refresh immediately. Each key has its own display settings and color thresholds. All actions share the connection and refresh interval.
 
 ## Privacy and security
 
@@ -154,18 +159,13 @@ LimitBeacon displays only the windows returned by Codex. It does not estimate or
 
 ### Values are stale
 
-The last good values remain visible when a temporary refresh fails. Press the key or use **Retry** in the Property Inspector after Codex is available again.
+The last good values remain visible when a temporary refresh fails. **STALE · 12m** means the displayed reading is 12 minutes old. The age updates locally in minutes, hours, or days. Press the key or use **Retry** in the Property Inspector after Codex is available again.
 
 ## Development
 
-```bash
-npm ci
-npm run check
-```
+See [Contributing](CONTRIBUTING.md) for setup, focused tests and platform checks. The [glossary](GLOSSARY.md) explains how group and window choices affect the display.
 
 The project uses TypeScript, the official Stream Deck SDK, and the public Codex App Server protocol. One persistent provider process and one shared scheduler serve every key, with caching and single-flight refresh to avoid duplicate work.
-
-Use Node.js 24 to match the Stream Deck runtime. CI runs full checks including plugin startup on macOS and Windows; `npm run check:portable` runs type checking, tests, deterministic builds, and package validation on Linux without launching the unsupported plugin runtime.
 
 Maintainers and coding agents must follow [RELEASING.md](RELEASING.md) for version selection, verification, approval, GitHub publication, and Marketplace handoff. Repository-specific agent instructions are in [AGENTS.md](AGENTS.md).
 
