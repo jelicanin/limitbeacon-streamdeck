@@ -5,6 +5,14 @@ import { readConnectionSettings } from "../../src/domain/connection-settings.js"
 
 const previous = { refreshMinutes: 15, codexExecutable: "/tools/codex" };
 
+test("old desktop preferences leave the saved connection intact", () => {
+  for (const notificationsEnabled of [true, false, "invalid"]) {
+    assert.deepEqual(readConnectionSettings({ ...previous, notificationsEnabled }, {
+      refreshMinutes: 5, codexExecutable: "",
+    }), { settings: previous, valid: true });
+  }
+});
+
 test("invalid saved connection settings retain the last valid connection", () => {
   for (const raw of [[], "invalid", { refreshMinutes: 0 }, { codexExecutable: 42 }]) {
     assert.deepEqual(readConnectionSettings(raw, previous), {

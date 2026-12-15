@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   inspectorStatusModel,
+  staleDetail,
   type InspectorStatusId,
 } from "../../src/ui/inspector-model.js";
 
@@ -27,3 +28,9 @@ for (const [status, title, actionLabel] of expectations) {
     assert.ok(model.action.kind === "button" || model.action.kind === "link");
   });
 }
+
+test("stale guidance offers the relevant next step", () => {
+  assert.match(staleDetail("sign-in-required") ?? "", /sign in.+retry/i);
+  assert.match(staleDetail("timeout") ?? "", /retry/i);
+  assert.match(staleDetail("incompatible") ?? "", /update Codex/i);
+});

@@ -4,10 +4,11 @@ import { JsonlRpcTimeoutError } from "../providers/jsonl-rpc-client.js";
 import type { UsageServiceState } from "../services/usage-service.js";
 import type { InspectorStatusId, StaleReason } from "./inspector-model.js";
 
-type InspectorState = Pick<UsageServiceState, "status" | "error"> & {
+export type InspectorState = Pick<UsageServiceState, "status" | "error"> & {
   snapshot?: { capturedAt: number } | null;
   collection?: UsageServiceState["collection"];
   groupUnavailable?: boolean;
+  staleReason?: StaleReason;
 };
 export type InspectorPayload = {
   status: InspectorStatusId;
@@ -16,11 +17,11 @@ export type InspectorPayload = {
   limitGroups?: { id: string; label: string; available: boolean }[];
 };
 export type InspectorSender = (payload: InspectorPayload) => Promise<void>;
-type Subscribe = (subscriber: (state: InspectorState) => void) => () => void;
+type Subscribe = (subscriber: (state: InspectorState) => void, id: string) => () => void;
 
 export class InspectorConnection {
   readonly #subscribe: Subscribe;
-  #current: { id: string; unsubscribe: () => void } | undefined;
+  #current: { id: string; send: InspectorSender; unsubscribe: () => void } | undefined;
 
   constructor(subscribe: Subscribe) {
     this.#subscribe = subscribe;
@@ -28,13 +29,17 @@ export class InspectorConnection {
 
   appear(id: string, send: InspectorSender): void {
     this.#current?.unsubscribe();
-    const current = { id, unsubscribe: () => {} };
+    const current = { id, send, unsubscribe: () => {} };
     this.#current = current;
     current.unsubscribe = this.#subscribe((state) => {
-      if (this.#current !== current) return;
-      void send(inspectorConnectionPayload(state)).catch(() => {
-        // An inspector can close while its last status is being sent.
-      });
+      if (this.#current === current) this.update(id, state);
+    }, id);
+  }
+
+  update(id: string, state: InspectorState): void {
+    if (this.#current?.id !== id) return;
+    void this.#current.send(inspectorConnectionPayload(state)).catch(() => {
+      // An inspector can close while its last status is being sent.
     });
   }
 
@@ -50,9 +55,28 @@ export function isInspectorRefreshCommand(value: unknown): boolean {
     && (value as Record<string, unknown>).command === "refresh";
 }
 
+export function accountReading(state: UsageServiceState, kind: "blocked" | "reset"): InspectorState {
+  const source = kind === "blocked" ? state.collection?.denial : state.collection;
+  if (!source) return state;
+  const { stale } = source;
+  return {
+    status: stale ? "stale" : "ready",
+    snapshot: { capturedAt: source.capturedAt },
+    ...(kind === "blocked" && stale && !state.error ? { staleReason: "permission-unconfirmed" } : {}),
+    error: stale ? state.error : null,
+  };
+}
+
+// A denial replaces the quota on the device, but the group picker must remain usable.
+export function quotaReading(state: UsageServiceState): InspectorState {
+  return state.collection?.denial
+    ? { ...accountReading(state, "blocked"), collection: state.collection }
+    : state;
+}
+
 export function inspectorConnectionPayload(state: InspectorState): InspectorPayload {
   return { status: inspectorStatus(state), lastSuccessAt: state.snapshot?.capturedAt ?? null,
-    ...(state.status === "stale" ? { staleReason: staleReason(state.error) } : {}),
+    ...(state.status === "stale" ? { staleReason: state.staleReason ?? staleReason(state.error) } : {}),
     ...(state.collection === undefined ? {} : { limitGroups: state.collection.groups.map(group => ({
       id: group.id, label: group.label, available: group.snapshot !== null,
     })) }),
