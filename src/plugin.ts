@@ -19,7 +19,7 @@ import {
   DailyTokensAction,
   SpecializedDialController,
 } from "./actions/specialized-dials-action.js";
-import { normalizeSettings } from "./domain/settings.js";
+import { normalizeConnectionSettings } from "./domain/settings.js";
 import { readConnectionSettings, type ConnectionSettings } from "./domain/connection-settings.js";
 import { locateCodex, type LocatorDependencies } from "./platform/codex-locator.js";
 import { CodexAppServerProvider } from "./providers/codex-app-server-provider.js";
@@ -27,7 +27,7 @@ import { JsonlRpcClient } from "./providers/jsonl-rpc-client.js";
 import { UsageService } from "./services/usage-service.js";
 import { NeoLimitsAction, NeoLimitsController } from "./actions/neo-limits-action.js";
 
-let settings: ConnectionSettings = normalizeSettings(undefined);
+let settings: ConnectionSettings = normalizeConnectionSettings(undefined);
 const locatorDependencies = nodeLocatorDependencies();
 const provider = new CodexAppServerProvider({
   createClient: async (onNotification) => {
@@ -48,6 +48,7 @@ const provider = new CodexAppServerProvider({
 });
 const usageService = new UsageService(provider, {
   refreshIntervalMs: settings.refreshMinutes * 60_000,
+  onWarning: reason => streamDeck.logger.warn(`Usage update warning: ${reason}`),
 });
 const controller = new CodexLimitsController(usageService);
 const limitBrowserController = new LimitBrowserController(usageService);
@@ -55,7 +56,6 @@ const dailyTokensController = new SpecializedDialController(usageService, "daily
 const creditsSpendController = new SpecializedDialController(usageService, "credits");
 const activityStatsController = new SpecializedDialController(usageService, "activity");
 const neoLimitsController = new NeoLimitsController(usageService);
-
 streamDeck.settings.onDidReceiveGlobalSettings((event) => {
   void applySettings(event.settings).catch(() => {
     streamDeck.logger.warn("Could not apply connection settings. Retry the connection.");

@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { UsageService, selectUsageGroup } from "../../src/services/usage-service.js";
 
 import {
   CodexAppServerProvider,
@@ -39,6 +40,39 @@ test("returns every limit group without letting a malformed group hide valid usa
   assert.equal(collection.groups.find(group => group.id === "research")?.snapshot?.accountHealth.resetCreditsAvailable, 2);
 });
 
+test("invalid reset credits leave both groups fresh and produce one safe warning per read", async (t) => {
+  const rpc = new FakeRpcClient([
+    {
+      accountId: "synthetic-A",
+      rateLimits: { primary: { usedPercent: 10 } },
+      rateLimitResetCredits: { availableCount: 2 },
+    },
+    {
+      accountId: "synthetic-A",
+      rateLimitsByLimitId: {
+        codex: { primary: { usedPercent: 20 } },
+        team: { primary: { usedPercent: 70 } },
+      },
+      rateLimitResetCredits: { availableCount: -1 },
+    },
+  ]);
+  const warnings: unknown[][] = [];
+  const service = new UsageService(new CodexAppServerProvider({ createClient: async () => rpc }), {
+    onWarning: (...args) => { warnings.push(args); },
+  });
+  t.after(() => service.close());
+  const first = await service.refresh();
+  assert.equal(first.snapshot?.accountHealth.resetCreditsAvailable, 2);
+  const next = await service.refresh();
+  for (const [id, remaining] of [["codex", 80], ["team", 30]] as const) {
+    const group = selectUsageGroup(next, id);
+    assert.equal(group.status, "ready");
+    assert.equal(group.snapshot?.fiveHour?.remainingPercent, remaining);
+    assert.equal(group.snapshot?.accountHealth.resetCreditsAvailable, null);
+  }
+  assert.deepEqual(warnings, [["invalid-account-metric"]]);
+});
+
 test("chooses a deterministic group when only a multi-group response is available", async (t) => {
   const rpc = new FakeRpcClient([{ rateLimitsByLimitId: {
     z: { primary: { usedPercent: 90 } }, a: { primary: { usedPercent: 10 } },
@@ -47,6 +81,46 @@ test("chooses a deterministic group when only a multi-group response is availabl
   t.after(() => provider.close());
   const collection = await provider.read();
   assert.equal(collection.defaultGroupId, "a");
+});
+
+test("Automatic prefers fresh groups, then cached Codex, legacy and stable alternatives for the same account", async (t) => {
+  const accountId = "synthetic-A";
+  const alpha = { primary: { usedPercent: 70 } };
+  const codex = { primary: { usedPercent: 25 } };
+  const bad = { primary: { usedPercent: 150 } };
+  const legacy = { limitId: "team", primary: { usedPercent: 40 } };
+  const rejected = { ...bad, limitId: "team" };
+  const bothInvalid = { codex: bad, alpha: bad };
+  const rpc = new FakeRpcClient([
+    { accountId, rateLimitsByLimitId: { codex } },
+    { accountId, rateLimitsByLimitId: bothInvalid },
+    { accountId, rateLimitsByLimitId: { alpha, codex: bad } },
+    { accountId, rateLimitsByLimitId: bothInvalid },
+    { accountId, rateLimits: legacy, rateLimitsByLimitId: { alpha } },
+    { accountId, rateLimits: rejected, rateLimitsByLimitId: { alpha: bad, codex: bad } },
+    { accountId, rateLimitsByLimitId: { team: bad, alpha: bad, codex: bad } },
+    { accountId: "synthetic-B", rateLimitsByLimitId: bothInvalid },
+  ]);
+  const service = new UsageService(new CodexAppServerProvider({ createClient: async () => rpc }));
+  t.after(() => service.close());
+  await service.refresh();
+  const cached = await service.refresh();
+  assert.equal(cached.status, "stale");
+  assert.equal(cached.snapshot?.fiveHour?.remainingPercent, 75);
+  assert.equal(selectUsageGroup(cached, "alpha").snapshot, null);
+
+  const fresh = await service.refresh();
+  assert.equal(fresh.status, "ready");
+  assert.equal(fresh.snapshot?.fiveHour?.remainingPercent, 30);
+  assert.equal(selectUsageGroup(fresh, "codex").status, "stale");
+  const both = await service.refresh();
+  assert.equal(both.snapshot?.fiveHour?.remainingPercent, 75);
+  assert.equal(selectUsageGroup(both, "alpha").snapshot?.fiveHour?.remainingPercent, 30);
+
+  await service.refresh();
+  assert.equal((await service.refresh()).snapshot?.fiveHour?.remainingPercent, 60);
+  assert.equal((await service.refresh()).snapshot?.fiveHour?.remainingPercent, 30);
+  assert.equal((await service.refresh()).snapshot, null);
 });
 
 async function fixture(name: string): Promise<unknown> {
@@ -559,4 +633,24 @@ test("group labels with only control characters still receive a readable fallbac
   t.after(() => provider.close());
   const collection = await provider.read();
   assert.equal(collection.groups[0]?.label, "Limit group 1");
+});
+
+test("a successful reply from a replaced executable cannot become a fresh reading", async t => {
+  const started = deferred<void>();
+  const result = deferred<unknown>();
+  const provider = new CodexAppServerProvider({
+    createClient: async () => ({
+      async request<T>() {
+        started.resolve();
+        return await result.promise as T;
+      },
+      async close() {},
+    }),
+  });
+  t.after(() => provider.close());
+  const pending = provider.read();
+  await started.promise;
+  await provider.reset();
+  result.resolve(await fixture("direct.json"));
+  await assert.rejects(pending, CodexProviderError);
 });

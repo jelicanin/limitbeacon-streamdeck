@@ -1,5 +1,5 @@
 import { UsageValidationError } from "../domain/usage.js";
-import { mapLimitGroups, type UsageCollection } from "../domain/limit-groups.js";
+import { mapLimitGroups, unavailableLimits, type UsageCollection } from "../domain/limit-groups.js";
 import {
   mapTokenUsage,
   type TokenUsageSnapshot,
@@ -37,6 +37,20 @@ export class CodexProviderError extends Error {
   constructor(readonly code: CodexProviderErrorCode, message: string) {
     super(message);
     this.name = "CodexProviderError";
+  }
+}
+
+export class InvalidRateLimitsError extends CodexProviderError {
+  // Keep the account boundary out of serialized errors and diagnostics.
+  readonly #limits: UsageCollection;
+
+  constructor(response: unknown) {
+    super("CODEX_INCOMPATIBLE", "Codex returned an unsupported rate-limit response");
+    this.#limits = unavailableLimits(response);
+  }
+
+  get limits(): UsageCollection {
+    return this.#limits;
   }
 }
 
@@ -100,7 +114,9 @@ export class CodexAppServerProvider implements UsageProvider {
       try {
         client = await this.#getClient();
         this.#assertCurrent(generation);
-        return await client.request<unknown>(method, undefined);
+        const reply = await client.request<unknown>(method, undefined);
+        this.#assertCurrent(generation);
+        return reply;
       } catch (error) {
         this.#assertCurrent(generation);
         if (error instanceof JsonlRpcTimeoutError) {
@@ -232,10 +248,7 @@ function mapProviderResponse(response: unknown): UsageCollection {
     return mapLimitGroups(response);
   } catch (error) {
     if (error instanceof UsageValidationError) {
-      throw new CodexProviderError(
-        "CODEX_INCOMPATIBLE",
-        "Codex returned an unsupported rate-limit response",
-      );
+      throw new InvalidRateLimitsError(response);
     }
     throw error;
   }

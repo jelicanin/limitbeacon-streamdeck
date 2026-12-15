@@ -1,3 +1,5 @@
+import { formatPercent, severity } from "../render/usage-style.js";
+import { staleAge } from "../render/stale-age.js";
 import {
   action,
   type DidReceiveSettingsEvent,
@@ -12,8 +14,10 @@ import {
   type WillDisappearEvent,
 } from "@elgato/streamdeck";
 
+import { DialSession, normalizeIndex, type DialBehavior, type DialTarget } from "./dial-session.js";
 import type { TokenUsageSnapshot } from "../domain/token-usage.js";
 import type { UsageSnapshot } from "../domain/usage.js";
+import { resetCreditsFor, type UsageCollection } from "../domain/limit-groups.js";
 import { CodexLocatorError } from "../platform/codex-locator.js";
 import { getSystemLocale } from "../platform/system-locale.js";
 import { CodexProviderError } from "../providers/codex-app-server-provider.js";
@@ -23,15 +27,16 @@ import {
   type SpecializedCard,
   type SpecializedDialViewModel,
 } from "../render/specialized-dial-renderer.js";
-import type {
-  TokenUsageServiceState,
-  TokenUsageSubscriber,
-  UsageService,
-  UsageServiceState,
-  UsageSubscriber,
+import {
+  isUsageBlocked,
+  sameUsageContext,
+  type TokenUsageServiceState,
+  type UsageService,
+  type UsageServiceState,
 } from "../services/usage-service.js";
 
 import {
+  accountReading,
   InspectorConnection,
   isInspectorRefreshCommand,
   type InspectorSender,
@@ -52,81 +57,89 @@ type SpecializedSettings = {
   summary: boolean;
 };
 
-export type SpecializedDialTarget = {
-  id: string;
-  setFeedback(feedback: Record<string, unknown>): Promise<void>;
-  setSettings(settings: Record<string, unknown>): Promise<void>;
-  showAlert(): Promise<void>;
-};
+export type SpecializedDialTarget = DialTarget;
 
-type VisibleDial = {
-  target: SpecializedDialTarget;
-  settings: SpecializedSettings;
-  state: UsageServiceState | TokenUsageServiceState;
-  unsubscribe: () => void;
-  pendingTicks: number;
-  rotationTask: Promise<void> | null;
-  generation: number;
+type DialCard = SpecializedCard & { id: string };
+
+type Reading =
+  | ({ kind: "credits" } & UsageServiceState)
+  | ({ kind: "daily" | "activity" } & TokenUsageServiceState);
+
+const specialized: DialBehavior<Reading, SpecializedSettings> = {
+  render: (state, settings) => renderSpecializedDial(toViewModel(state, settings)),
+  samePages(previous, next, settings) {
+    if (previous.kind !== next.kind) return false;
+    if (previous.kind === "credits" && next.kind === "credits") {
+      if (!sameUsageContext(previous, next)) return false;
+    }
+    if (previous.kind !== "credits" && previous.snapshot === next.snapshot) return true;
+    const from = toViewModel(previous, settings);
+    const to = toViewModel(next, settings);
+    if (from.type !== "cards" || to.type !== "cards" || from.cards.length !== to.cards.length) return false;
+    return from.cards.every((card, index) => card.id === to.cards[index]?.id);
+  },
+  turn(state, settings, ticks) {
+    const now = Date.now();
+    const from = toViewModel(state, settings, now);
+    if (from.type !== "cards" || from.cards.length < 2) return;
+    const activeIndex = normalizeIndex(settings.activeIndex + ticks, from.cards.length);
+    if (activeIndex === settings.activeIndex) return;
+    const to = state.kind === "credits"
+      ? toViewModel(state, { ...settings, activeIndex }, now)
+      : { ...from, activeIndex };
+    if (to.type !== "cards") return;
+    return {
+      settings: { ...settings, activeIndex },
+      frame: (direction, progress) => renderSpecializedDialTransition(from, to, direction, progress),
+    };
+  },
 };
 
 export class SpecializedDialController {
   readonly #service: Service;
   readonly #inspector: InspectorConnection;
   readonly #kind: SpecializedDialKind;
-  readonly #dials = new Map<string, VisibleDial>();
+  readonly #dials = new Map<string, DialSession<Reading, SpecializedSettings>>();
 
   constructor(service: Service, kind: SpecializedDialKind) {
     this.#service = service;
-    this.#inspector = new InspectorConnection((subscriber) => kind === "credits"
-      ? service.subscribe(subscriber)
+    this.#inspector = new InspectorConnection((subscriber, id) => kind === "credits"
+      ? service.subscribe(state => {
+          const index = this.#dials.get(id)?.confirmedSettings.activeIndex ?? 0;
+          subscriber(creditView(state, index).reading);
+        })
       : service.subscribeTokenUsage(subscriber));
     this.#kind = kind;
   }
 
   appear(target: SpecializedDialTarget, rawSettings: unknown): void {
     this.disappear(target.id);
-    const dial: VisibleDial = {
-      target,
-      settings: normalizeSettings(rawSettings),
-      state: { status: "idle", snapshot: null, error: null },
-      unsubscribe: () => {},
-      pendingTicks: 0,
-      rotationTask: null,
-      generation: 0,
-    };
-    this.#dials.set(target.id, dial);
-    if (this.#kind === "credits") {
-      const subscriber: UsageSubscriber = (state) => {
-        this.#invalidate(dial);
-        dial.state = state;
-        this.#render(dial);
-      };
-      dial.unsubscribe = this.#service.subscribe(subscriber);
-    } else {
-      const subscriber: TokenUsageSubscriber = (state) => {
-        this.#invalidate(dial);
-        dial.state = state;
-        this.#render(dial);
-      };
-      dial.unsubscribe = this.#service.subscribeTokenUsage(subscriber);
-    }
+    const kind = this.#kind;
+    const session = new DialSession<Reading, SpecializedSettings>(
+      target, normalizeSettings(rawSettings), { kind, status: "idle", snapshot: null, error: null },
+      specialized, receive => kind === "credits"
+        ? this.#service.subscribe(state => receive({ ...state, kind }))
+        : this.#service.subscribeTokenUsage(state => receive({ ...state, kind })),
+    );
+    this.#dials.set(target.id, session);
+    this.#updateCreditSelection(target.id);
   }
 
   disappear(id: string): void {
-    const dial = this.#dials.get(id);
-    if (dial !== undefined) {
-      this.#invalidate(dial);
-      dial.unsubscribe();
-    }
+    this.#dials.get(id)?.close();
     this.#dials.delete(id);
   }
 
   settingsChanged(id: string, rawSettings: unknown): void {
+    this.#dials.get(id)?.settingsChanged(normalizeSettings(rawSettings));
+    this.#updateCreditSelection(id);
+  }
+
+  #updateCreditSelection(id: string): void {
     const dial = this.#dials.get(id);
-    if (dial === undefined) return;
-    this.#invalidate(dial);
-    dial.settings = normalizeSettings(rawSettings);
-    this.#render(dial);
+    if (dial?.state.kind === "credits") {
+      this.#inspector.update(id, creditView(dial.state, dial.confirmedSettings.activeIndex).reading);
+    }
   }
 
   inspectorAppeared(id: string, send: InspectorSender): void {
@@ -139,120 +152,32 @@ export class SpecializedDialController {
 
   async rotate(id: string, ticks: number): Promise<void> {
     const dial = this.#dials.get(id);
-    if (dial === undefined || ticks === 0) return;
-    dial.pendingTicks += ticks;
-    if (dial.rotationTask !== null) {
-      await dial.rotationTask;
-      return;
-    }
-    const task = this.#drainRotations(dial);
-    dial.rotationTask = task;
-    try {
-      await task;
-    } finally {
-      if (dial.rotationTask === task) dial.rotationTask = null;
-    }
+    if (!dial) return;
+    await dial.rotate(ticks);
+    if (this.#dials.get(id) === dial) this.#updateCreditSelection(id);
   }
 
   async touch(id: string): Promise<void> {
     const dial = this.#dials.get(id);
-    if (dial === undefined || this.#kind !== "daily") return;
-    this.#invalidate(dial);
-    dial.settings.summary = !dial.settings.summary;
-    dial.settings.activeIndex = 0;
-    await this.#persistAndRender(dial);
+    if (dial && this.#kind === "daily") {
+      await dial.touch({ summary: !dial.settings.summary, activeIndex: 0 });
+    }
   }
 
   async press(id: string): Promise<void> {
     const dial = this.#dials.get(id);
-    if (dial === undefined) return;
-    const generation = this.#invalidate(dial);
-    try {
-      await dial.target.setFeedback({
-        canvas: svgDataUrl(renderSpecializedDial({
-          type: "message",
-          tone: "loading",
-          title: "Refreshing",
-        })),
-      });
-      if (this.#kind === "credits") await this.#service.refresh();
-      else await this.#service.refreshTokenUsage();
-      if (this.#isCurrent(dial, generation)) this.#render(dial);
-    } catch {
-      if (this.#dials.get(id) === dial) await dial.target.showAlert().catch(() => {});
-    }
-  }
-
-  async #drainRotations(dial: VisibleDial): Promise<void> {
-    while (this.#dials.get(dial.target.id) === dial && dial.pendingTicks !== 0) {
-      const ticks = dial.pendingTicks;
-      dial.pendingTicks = 0;
-      const from = toViewModel(this.#kind, dial.state, dial.settings);
-      if (from.type !== "cards" || from.cards.length < 2) return;
-      const previousSettings = { ...dial.settings };
-      dial.settings.activeIndex = normalizeIndex(dial.settings.activeIndex + ticks, from.cards.length);
-      if (dial.settings.activeIndex === previousSettings.activeIndex) continue;
-      await this.#persistAndAnimate(dial, previousSettings, ticks < 0 ? 1 : -1);
-    }
-  }
-
-  async #persistAndAnimate(
-    dial: VisibleDial,
-    previousSettings: SpecializedSettings,
-    direction: -1 | 1,
-  ): Promise<void> {
-    const generation = ++dial.generation;
-    try {
-      await dial.target.setSettings({ ...dial.settings });
-      if (!this.#isCurrent(dial, generation)) return;
-      const from = toViewModel(this.#kind, dial.state, previousSettings);
-      const to = toViewModel(this.#kind, dial.state, dial.settings);
-      if (from.type !== "cards" || to.type !== "cards") {
-        if (this.#isCurrent(dial, generation)) this.#render(dial);
-        return;
+    if (!dial) return;
+    await dial.press(renderSpecializedDial({ type: "message", tone: "loading", title: "Refreshing" }), async () => {
+      if (this.#kind !== "credits") return this.#service.refreshTokenUsage();
+      try {
+        await this.#service.refresh();
+      } catch (error) {
+        // A rejected quota can still supply fresh account data for the visible card.
+        const state = dial.state;
+        if (state.kind !== "credits" || state.error !== error) throw error;
+        const { reading } = creditView(state, dial.confirmedSettings.activeIndex);
+        if (reading.status !== "ready") throw error;
       }
-      for (let frame = 1; frame <= 12; frame += 1) {
-        if (!this.#isCurrent(dial, generation)) return;
-        const linearProgress = frame / 13;
-        const easedProgress = 1 - (1 - linearProgress) ** 2;
-        await dial.target.setFeedback({
-          canvas: svgDataUrl(renderSpecializedDialTransition(from, to, direction, easedProgress)),
-        });
-        await frameDelay();
-      }
-      if (this.#isCurrent(dial, generation)) this.#render(dial);
-    } catch {
-      if (this.#isCurrent(dial, generation)) await dial.target.showAlert();
-    }
-  }
-
-  async #persistAndRender(dial: VisibleDial): Promise<void> {
-    const generation = ++dial.generation;
-    try {
-      await dial.target.setSettings({ ...dial.settings });
-      if (this.#isCurrent(dial, generation)) this.#render(dial);
-    } catch {
-      if (this.#isCurrent(dial, generation)) await dial.target.showAlert();
-    }
-  }
-
-  #invalidate(dial: VisibleDial): number {
-    dial.pendingTicks = 0;
-    return ++dial.generation;
-  }
-
-  #isCurrent(dial: VisibleDial, generation: number): boolean {
-    return this.#dials.get(dial.target.id) === dial && dial.generation === generation;
-  }
-
-  #render(dial: VisibleDial): void {
-    if (this.#dials.get(dial.target.id) !== dial) return;
-    const canvas = svgDataUrl(renderSpecializedDial(toViewModel(this.#kind, dial.state, dial.settings)));
-    const generation = dial.generation;
-    void dial.target.setFeedback({ canvas }).catch(async () => {
-      if (this.#isCurrent(dial, generation)) await dial.target.showAlert();
-    }).catch(() => {
-      // The device may disconnect before its fallback alert is delivered.
     });
   }
 }
@@ -311,28 +236,33 @@ export class CreditsSpendAction extends SpecializedDialAction {}
 @action({ UUID: "com.jelicanin.limitbeacon.activity-stats" })
 export class ActivityStatsAction extends SpecializedDialAction {}
 
-export function buildDailyCards(
-  snapshot: TokenUsageSnapshot,
-  summary: boolean,
-  now = new Date(),
-): SpecializedCard[] {
+function visibleDays(snapshot: TokenUsageSnapshot) {
   // The newest returned date anchors coverage, even for stale snapshots. Missing
   // dates remain unknown: do not extend the period or average in invented zeroes.
   const newest = [...snapshot.daily].sort((a, b) => b.startDate.localeCompare(a.startDate));
   const end = newest[0];
   if (end === undefined) return [];
   const cutoff = Date.parse(`${end.startDate}T00:00:00Z`) - 6 * 86_400_000;
-  const newestSeven = newest.filter((bucket) => Date.parse(`${bucket.startDate}T00:00:00Z`) >= cutoff);
+  return newest.filter((bucket) => Date.parse(`${bucket.startDate}T00:00:00Z`) >= cutoff);
+}
+
+export function buildDailyCards(
+  snapshot: TokenUsageSnapshot,
+  summary: boolean,
+  now = new Date(),
+): DialCard[] {
+  const newestSeven = visibleDays(snapshot);
+  if (newestSeven.length === 0) return [];
   if (summary) {
     const complete = newestSeven.length === 7;
     const coverage = complete ? "TOKENS" : `${newestSeven.length} OF 7 DAYS`;
     const total = newestSeven.reduce((sum, bucket) => sum + bucket.tokens, 0);
-    const cards: SpecializedCard[] = [
-      statCard(complete ? "7D TOTAL" : "REPORTED TOTAL", compactNumber(total), coverage),
-      statCard(complete ? "DAILY AVG" : "REPORTED AVG", compactNumber(Math.round(total / newestSeven.length)), coverage),
+    const cards: DialCard[] = [
+      statCard("total", complete ? "7D TOTAL" : "REPORTED TOTAL", compactNumber(total), coverage),
+      statCard("average", complete ? "DAILY AVG" : "REPORTED AVG", compactNumber(Math.round(total / newestSeven.length)), coverage),
     ];
     if (snapshot.summary.peakDailyTokens !== null) {
-      cards.push(statCard("ACCOUNT PEAK", compactNumber(snapshot.summary.peakDailyTokens), "TOKENS"));
+      cards.push(statCard("peak", "ACCOUNT PEAK", compactNumber(snapshot.summary.peakDailyTokens), "TOKENS"));
     }
     return cards;
   }
@@ -342,6 +272,7 @@ export function buildDailyCards(
   const bars = chronological.map((bucket) => Math.round((bucket.tokens / peak) * 100));
   const today = localDateKey(now);
   return newestSeven.map((bucket, index) => ({
+    id: bucket.startDate,
     kind: "daily",
     label: bucket.startDate === today ? "TODAY" : "DAILY TOKENS",
     value: compactNumber(bucket.tokens),
@@ -351,64 +282,83 @@ export function buildDailyCards(
   }));
 }
 
-export function buildCreditsCards(snapshot: UsageSnapshot): SpecializedCard[] {
-  const health = snapshot.accountHealth;
-  const cards: SpecializedCard[] = [];
-  if (health.credits !== null) {
+type CreditCard = SpecializedCard & { id: "balance" | "spend" | "reset" | "blocked" | "reached" };
+
+export function buildCreditsCards(snapshot: UsageSnapshot | null, collection?: UsageCollection): CreditCard[] {
+  const health = snapshot?.accountHealth;
+  const cards: CreditCard[] = [];
+  if (health?.credits != null) {
     const value = health.credits.unlimited
       ? "UNLIMITED"
       : health.credits.balance ?? (health.credits.hasCredits ? "AVAILABLE" : "NONE");
-    cards.push(statCard("CREDIT BALANCE", value, "CODEX CREDITS"));
+    cards.push(statCard("balance", "CREDIT BALANCE", value, "CODEX CREDITS"));
   }
-  if (health.individualLimit !== null) {
+  if (health?.individualLimit != null) {
     const limit = health.individualLimit;
     cards.push({
-      kind: "meter",
+      id: "spend", kind: "meter",
       label: "SPEND LEFT",
-      value: `${Math.round(limit.remainingPercent)}%`,
+      value: formatPercent(limit.remainingPercent),
       detail: `${limit.used} / ${limit.limit}`,
       percent: limit.remainingPercent,
       tone: severity(limit.remainingPercent),
     });
   }
-  if (health.resetCreditsAvailable !== null) {
-    cards.push(statCard("RESET CREDITS", String(health.resetCreditsAvailable), "AVAILABLE"));
+  const reset = resetCreditsFor(snapshot, collection);
+  if (reset !== null) {
+    cards.push(statCard("reset", "RESET CREDITS", String(reset), "AVAILABLE"));
   }
-  if (health.ordinaryUsageAllowed === false) {
-    cards.unshift({ kind: "stat", label: "ACCOUNT STATUS", value: "USAGE BLOCKED", detail: "CHECK CODEX", tone: "critical" });
-  } else if (health.spendControlReached === true || health.rateLimitReachedType !== null) {
-    cards.push({ kind: "stat", label: "ACCOUNT STATUS", value: "LIMIT REACHED", detail: "CHECK CODEX", tone: "critical" });
+  if (isUsageBlocked({ snapshot, collection })) {
+    cards.unshift({ id: "blocked", kind: "stat", label: "ACCOUNT STATUS", value: "USAGE BLOCKED", detail: "CHECK CODEX", tone: "critical" });
+  } else if (health?.spendControlReached === true || health?.rateLimitReachedType != null) {
+    cards.push({ id: "reached", kind: "stat", label: "ACCOUNT STATUS", value: "LIMIT REACHED", detail: "CHECK CODEX", tone: "critical" });
   }
   return cards;
 }
 
-export function buildActivityCards(snapshot: TokenUsageSnapshot): SpecializedCard[] {
+function creditView(state: UsageServiceState, index: number) {
+  const cards = buildCreditsCards(state.snapshot, state.collection);
+  const activeIndex = normalizeIndex(index, cards.length);
+  const id = cards[activeIndex]?.id;
+  const reading = id === "blocked" || id === "reset" ? accountReading(state, id) : state;
+  return { cards, activeIndex, reading };
+}
+
+export function buildActivityCards(snapshot: TokenUsageSnapshot): DialCard[] {
   const summary = snapshot.summary;
-  const cards: SpecializedCard[] = [];
-  if (summary.lifetimeTokens !== null) cards.push(statCard("LIFETIME TOKENS", compactNumber(summary.lifetimeTokens), "ALL TIME"));
-  if (summary.peakDailyTokens !== null) cards.push(statCard("PEAK DAY", compactNumber(summary.peakDailyTokens), "TOKENS"));
-  if (summary.currentStreakDays !== null) cards.push(statCard("CURRENT STREAK", `${summary.currentStreakDays}d`, "DAYS"));
-  if (summary.longestStreakDays !== null) cards.push(statCard("LONGEST STREAK", `${summary.longestStreakDays}d`, "DAYS"));
-  if (summary.longestRunningTurnSec !== null) cards.push(statCard("LONGEST TURN", compactDuration(summary.longestRunningTurnSec), "DURATION"));
+  const cards: DialCard[] = [];
+  if (summary.lifetimeTokens !== null) cards.push(statCard("lifetime", "LIFETIME TOKENS", compactNumber(summary.lifetimeTokens), "ALL TIME"));
+  if (summary.peakDailyTokens !== null) cards.push(statCard("peak", "PEAK DAY", compactNumber(summary.peakDailyTokens), "TOKENS"));
+  if (summary.currentStreakDays !== null) cards.push(statCard("current-streak", "CURRENT STREAK", `${summary.currentStreakDays}d`, "DAYS"));
+  if (summary.longestStreakDays !== null) cards.push(statCard("longest-streak", "LONGEST STREAK", `${summary.longestStreakDays}d`, "DAYS"));
+  if (summary.longestRunningTurnSec !== null) cards.push(statCard("longest-turn", "LONGEST TURN", compactDuration(summary.longestRunningTurnSec), "DURATION"));
   return cards;
 }
 
 function toViewModel(
-  kind: SpecializedDialKind,
-  state: UsageServiceState | TokenUsageServiceState,
+  state: Reading,
   settings: SpecializedSettings,
-): SpecializedDialViewModel {
-  if (state.snapshot !== null) {
-    const cards = kind === "credits"
-      ? buildCreditsCards(state.snapshot as UsageSnapshot)
-      : kind === "daily"
-      ? buildDailyCards(state.snapshot as TokenUsageSnapshot, settings.summary)
-      : buildActivityCards(state.snapshot as TokenUsageSnapshot);
+  now = Date.now(),
+): SpecializedDialViewModel<DialCard> {
+  if (state.kind === "credits") {
+    const { cards, activeIndex, reading } = creditView(state, settings.activeIndex);
+    if (cards.length) return {
+      type: "cards", activeIndex, cards,
+      stale: reading.status === "stale",
+      ...(reading.snapshot ? { staleAge: staleAge(reading.snapshot.capturedAt, now) } : {}),
+    };
+    if (state.snapshot) return { type: "message", tone: "empty", title: "Not available" };
+  } else if (state.snapshot !== null) {
+    const cards = state.kind === "daily"
+      ? buildDailyCards(state.snapshot, settings.summary, new Date(now))
+      : buildActivityCards(state.snapshot);
     if (cards.length === 0) return { type: "message", tone: "empty", title: "Not available" };
+    const activeIndex = normalizeIndex(settings.activeIndex, cards.length);
     return {
       type: "cards",
-      activeIndex: normalizeIndex(settings.activeIndex, cards.length),
+      activeIndex,
       stale: state.status === "stale" || state.snapshot.stale,
+      staleAge: staleAge(state.snapshot.capturedAt, now),
       cards,
     };
   }
@@ -424,8 +374,8 @@ function toViewModel(
   return { type: "message", tone: "error", title: "Press to retry" };
 }
 
-function statCard(label: string, value: string, detail: string): SpecializedCard {
-  return { kind: "stat", label, value, detail, tone: "healthy" };
+function statCard<Id extends string>(id: Id, label: string, value: string, detail: string): SpecializedCard & { id: Id } {
+  return { id, kind: "stat", label, value, detail, tone: "healthy" };
 }
 
 function normalizeSettings(value: unknown): SpecializedSettings {
@@ -486,21 +436,4 @@ function formatBucketDate(value: string): string {
     month: "2-digit",
     year: "2-digit",
   }).format(new Date(year, month - 1, day));
-}
-
-function severity(remainingPercent: number): "healthy" | "warning" | "critical" {
-  return remainingPercent <= 15 ? "critical" : remainingPercent <= 35 ? "warning" : "healthy";
-}
-
-function normalizeIndex(index: number, count: number): number {
-  if (count === 0) return 0;
-  return ((index % count) + count) % count;
-}
-
-function svgDataUrl(svg: string): string {
-  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
-}
-
-function frameDelay(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 30));
 }

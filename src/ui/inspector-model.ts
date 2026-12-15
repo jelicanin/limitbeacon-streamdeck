@@ -16,14 +16,15 @@ export type InspectorStatusModel = {
     | { kind: "link"; label: string; href: string };
 };
 
-export type StaleReason = "invalid-data" | "codex-missing" | "sign-in-required" | "incompatible" | "timeout" | "refresh-failed";
+export type StaleReason = "permission-unconfirmed" | "invalid-data" | "codex-missing" | "sign-in-required" | "incompatible" | "timeout" | "refresh-failed";
 
 const staleDetails: Record<StaleReason, string> = {
+  "permission-unconfirmed": "Codex did not report usage permission. The last confirmed status was blocked.",
   "invalid-data": "The selected group returned unusable data. The last good values remain visible.",
   "codex-missing": "Codex could not be found. Check its path and retry; the last good values remain visible.",
-  "sign-in-required": "Codex requires sign-in. The last good values remain visible.",
-  incompatible: "Codex returned an unsupported response. The last good values remain visible.",
-  timeout: "The Codex request timed out. The last good values remain visible.",
+  "sign-in-required": "Sign in to Codex, then retry. The last good values remain visible.",
+  incompatible: "Update Codex, then retry. The last good values remain visible.",
+  timeout: "The Codex request timed out. Check the connection and retry. The last good values remain visible.",
   "refresh-failed": "The refresh failed. Check Codex and retry; the last good values remain visible.",
 };
 

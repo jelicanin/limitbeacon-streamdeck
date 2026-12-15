@@ -143,6 +143,60 @@ test("two subscribers share one provider read", async (t) => {
   assert.equal(second.at(-1)?.status, "ready");
 });
 
+test("a display failure cannot turn fresh quota into stale data for other displays", async (t) => {
+  const service = new UsageService(new FakeProvider([snapshot()]));
+  t.after(() => service.close());
+  const seen: string[] = [];
+  service.subscribe(state => {
+    if (state.status === "ready") throw new Error("display disconnected");
+  });
+  service.subscribe(state => seen.push(state.status));
+
+  const result = await service.refresh();
+  assert.equal(result.status, "ready");
+  assert.equal(result.error, null);
+  assert.equal(result.snapshot?.stale, false);
+  assert.deepEqual(seen, ["loading", "ready"]);
+});
+
+test("both subscriptions survive a failed initial render and can still be removed", async (t) => {
+  const timers = new FakeTimers();
+  const service = new UsageService(new FakeProvider([snapshot()], [tokenSnapshot()]), { timers });
+  t.after(() => service.close());
+  const received: string[] = [];
+  function display(state: { status: string }) {
+    if (state.status !== "ready") throw new Error("display starting");
+    received.push(state.status);
+  }
+  const stopQuota = service.subscribe(display);
+  const stopTokens = service.subscribeTokenUsage(display);
+  await Promise.all([service.refresh(), service.refreshTokenUsage()]);
+  assert.deepEqual(received, ["ready", "ready"]);
+  stopQuota();
+  stopTokens();
+  assert.equal(timers.intervals.size, 0);
+});
+
+test("rejected token displays report only a category and preserve the original read error", async (t) => {
+  const offline = new Error("offline");
+  const warnings: unknown[][] = [];
+  const service = new UsageService(new FakeProvider([], [tokenSnapshot(), offline]), {
+    onWarning: (...args: unknown[]) => { warnings.push(args); },
+  });
+  t.after(() => service.close());
+  const seen: string[] = [];
+  service.subscribeTokenUsage(async state => {
+    if (state.status === "ready") throw new Error("private display details");
+    if (state.status === "stale") throw new Error("display offline");
+  });
+  service.subscribeTokenUsage(state => seen.push(state.status));
+  await service.refreshTokenUsage();
+  await assert.rejects(service.refreshTokenUsage(), error => error === offline);
+  assert.equal(service.getTokenUsageState().error, offline);
+  assert.deepEqual(seen, ["loading", "ready", "stale"]);
+  assert.deepEqual(warnings, [["subscriber-failed"], ["subscriber-failed"]]);
+});
+
 test("concurrent manual refreshes return the same promise", async (t) => {
   const pending = deferred<UsageSnapshot>();
   const provider = new FakeProvider([pending.promise]);
@@ -282,6 +336,20 @@ test("local minute ticks rerender countdowns without provider reads", async (t) 
 
   assert.equal(notifications, before + 1);
   assert.equal(provider.readCount, 1);
+});
+
+test("local minute ticks update token reading age without another provider read", async (t) => {
+  const provider = new FakeProvider([], [tokenSnapshot()]);
+  const timers = new FakeTimers();
+  const service = new UsageService(provider, { timers });
+  t.after(() => service.close());
+  let notifications = 0;
+  service.subscribeTokenUsage(() => { notifications += 1; });
+  await service.refreshTokenUsage();
+  const before = notifications;
+  timers.fire(60_000);
+  assert.equal(notifications, before + 1);
+  assert.equal(provider.tokenReadCount, 1);
 });
 
 test("changing cadence replaces only the poll timer", async (t) => {

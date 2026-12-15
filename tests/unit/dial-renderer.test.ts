@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+test("stale age is placed above the dial label without overlap", () => {
+  const svg = renderDial({ type: "usage", basis: "remaining", displayStyle: "bars", activeIndex: 0, stale: true, staleAge: "12m", windows: [{ label: "5H", percent: 76, reset: "2h", severity: "healthy" }] });
+  assert.match(svg, /y="30" class="meter-label"/);
+});
+
 import {
   renderDial,
   renderDialTransition,
@@ -102,6 +107,30 @@ test("renders a concise loading state", () => {
   assert.match(svg, />Starting</u);
 });
 
+test("the unavailable reset label fits beside the ring on still and sliding cards", () => {
+  const model = usage({
+    windows: [{ label: "5H", percent: 76, reset: null, severity: "healthy" }],
+  });
+  for (const svg of [renderDial(model), renderDialTransition(model, model, 1, 0.5)]) {
+    const labels = [...svg.matchAll(/<text x="(\d+)"[^>]*textLength="(\d+)"[^>]*>RESET unavailable</gu)];
+    assert.ok(labels.length > 0);
+    for (const [, x, width] of labels) assert.ok(Number(x) + Number(width) <= 182, "inside the card edge");
+  }
+});
+
+test("the quota transition shows a single stationary STALE label for grouped and automatic views", () => {
+  for (const group of [{}, { groupLabel: "Research" }]) {
+    const from = usage({ ...group, stale: true });
+    const to = usage({ ...group, stale: true, activeIndex: 1 });
+    for (const direction of [-1, 1] as const) {
+      const svg = renderDialTransition(from, to, direction, 0.5);
+      assert.equal(svg.match(/>STALE</gu)?.length, 1);
+      assert.ok(svg.indexOf(">STALE<") > svg.indexOf('class="page-edge"'));
+    }
+  }
+  assert.doesNotMatch(renderDialTransition(usage(), usage(), 1, 0.5), />STALE</u);
+});
+
 test("renders the incoming page over a stationary page during a dial transition", () => {
   const from = usage({
     basis: "remaining",
@@ -132,4 +161,27 @@ test("moves the incoming page from the left for counter-clockwise rotation", () 
 
   assert.match(svg, /class="incoming-page" transform="translate\(-100 0\)"/u);
   assert.match(svg, /class="page-edge" x="198"/u);
+});
+
+test("the secondary fallback and its basis fit beside the ring throughout a turn", () => {
+  const row = { ...usage().windows[0]!, label: "SECONDARY" };
+  const from = usage({ windows: [row], stale: true, staleAge: "1h" });
+  const to = { ...from, basis: "used" as const };
+  for (const svg of [renderDial(from), renderDialTransition(from, to, -1, 0.5), renderDial(to)]) {
+    const labels = [...svg.matchAll(/<text x="(\d+)"[^>]*textLength="(\d+)"[^>]*>SECONDARY · (?:LEFT|USED)</gu)];
+    assert.equal(labels.length, svg.includes("incoming-page") ? 2 : 1);
+    for (const [, x, width] of labels) assert.ok(Number(x) + Number(width) <= 182);
+    assert.equal(svg.match(/>STALE · 1h</gu)?.length, 1);
+  }
+});
+
+test("turning within one group keeps its heading still above both quota windows", () => {
+  const from = usage({ groupLabel: "Research & Tools", stale: true, staleAge: "12m" });
+  const to = { ...from, activeIndex: 1 };
+  for (const direction of [-1, 1] as const) {
+    const svg = renderDialTransition(from, to, direction, 0.5);
+    assert.equal(svg.match(/>Research &amp; Tools</gu)?.length, 1);
+    assert.ok(svg.indexOf(">Research &amp; Tools<") < svg.indexOf('class="stationary-page"'));
+    assert.equal(svg.match(/>STALE · 12m</gu)?.length, 1);
+  }
 });

@@ -6,6 +6,7 @@ export type UsageWindow = {
 };
 
 export type AccountHealth = {
+  hasInvalidMetrics?: true;
   /** Backend permission; an unavailable value does not establish recovery. */
   ordinaryUsageAllowed?: boolean | null;
   credits: {
@@ -97,15 +98,38 @@ function mapWindow(value: unknown, label: string): UsageWindow {
 }
 
 export function mapRateLimits(response: unknown, capturedAt = Date.now()): UsageSnapshot {
-  if (!isRecord(response) || !isRecord(response.rateLimits)) {
+  if (!isRecord(response)) {
     throw new UsageValidationError(
       "MISSING_PRIMARY_USAGE",
       "Codex response does not contain rate limits",
     );
   }
+  return mapGroupUsage(response.rateLimits, readAccountFields(response), capturedAt);
+}
 
-  const rateLimits = response.rateLimits;
-  if (rateLimits.primary !== null && !isRecord(rateLimits.primary)) {
+type AccountFields = {
+  ordinaryUsageAllowed: boolean | null;
+  resetCreditsAvailable: number | null;
+  hasInvalidMetrics?: true;
+};
+
+export function readAccountFields(response: UnknownRecord): AccountFields {
+  const ordinaryUsageAllowed = readNullableBoolean(response, "ordinaryUsageAllowed");
+  const credits = response.rateLimitResetCredits;
+  const resetCreditsAvailable = mapResetCreditCount(credits);
+  return {
+    ordinaryUsageAllowed,
+    resetCreditsAvailable,
+    ...(credits != null && resetCreditsAvailable === null ? { hasInvalidMetrics: true } : {}),
+  };
+}
+
+export function mapGroupUsage(
+  rateLimits: unknown,
+  account: AccountFields,
+  capturedAt: number,
+): UsageSnapshot {
+  if (!isRecord(rateLimits) || (rateLimits.primary !== null && !isRecord(rateLimits.primary))) {
     throw new UsageValidationError(
       "MISSING_PRIMARY_USAGE",
       "Codex response does not contain a primary rate-limit window",
@@ -119,37 +143,33 @@ export function mapRateLimits(response: unknown, capturedAt = Date.now()): Usage
     weekly:
       secondary === undefined || secondary === null ? null : mapWindow(secondary, "weekly"),
     planLabel: typeof rateLimits.planType === "string" ? rateLimits.planType : null,
-    accountHealth: mapAccountHealth(rateLimits, response),
+    accountHealth: mapAccountHealth(rateLimits, account),
     stale: false,
   };
 }
 
-function mapAccountHealth(rateLimits: UnknownRecord, response: UnknownRecord): AccountHealth {
-  const credits = rateLimits.credits;
-  const individualLimit = rateLimits.individualLimit;
-  const resetCredits = response.rateLimitResetCredits;
+function mapAccountHealth(rateLimits: UnknownRecord, account: AccountFields): AccountHealth {
+  // Only optional metrics can fail independently. Permission and quota windows stay strict.
+  let invalid = false;
+  function optional<T>(read: () => T): T | null {
+    try {
+      return read();
+    } catch (error) {
+      if (!(error instanceof UsageValidationError)) throw error;
+      invalid = true;
+      return null;
+    }
+  }
 
-  return {
-    ordinaryUsageAllowed: readOrdinaryUsageAllowed(response),
-    credits:
-      credits === undefined || credits === null
-        ? null
-        : mapCredits(credits),
-    individualLimit:
-      individualLimit === undefined || individualLimit === null
-        ? null
-        : mapIndividualLimit(individualLimit),
-    spendControlReached: readNullableBoolean(rateLimits, "spendControlReached"),
-    rateLimitReachedType: readNullableString(rateLimits, "rateLimitReachedType"),
-    resetCreditsAvailable:
-      resetCredits === undefined || resetCredits === null
-        ? null
-        : mapResetCreditCount(resetCredits),
+  const health: AccountHealth = {
+    ...account,
+    credits: rateLimits.credits == null ? null : optional(() => mapCredits(rateLimits.credits)),
+    individualLimit: rateLimits.individualLimit == null ? null : optional(() => mapIndividualLimit(rateLimits.individualLimit)),
+    spendControlReached: optional(() => readNullableBoolean(rateLimits, "spendControlReached")),
+    rateLimitReachedType: optional(() => readNullableString(rateLimits, "rateLimitReachedType")),
   };
-}
-
-export function readOrdinaryUsageAllowed(response: Record<string, unknown>): boolean | null {
-  return readNullableBoolean(response, "ordinaryUsageAllowed");
+  if (invalid) health.hasInvalidMetrics = true;
+  return health;
 }
 
 function mapCredits(value: unknown): NonNullable<AccountHealth["credits"]> {
@@ -175,9 +195,9 @@ function mapIndividualLimit(value: unknown): NonNullable<AccountHealth["individu
   };
 }
 
-function mapResetCreditCount(value: unknown): number {
+export function mapResetCreditCount(value: unknown): number | null {
   if (!isRecord(value) || !Number.isSafeInteger(value.availableCount) || Number(value.availableCount) < 0) {
-    throw new UsageValidationError("INVALID_RATE_LIMIT_WINDOW", "reset credit count is invalid");
+    return null;
   }
   return Number(value.availableCount);
 }

@@ -130,6 +130,27 @@ test("maps optional read-only credits and spend data", () => {
   });
 });
 
+test("malformed optional spending fields cannot hide valid credits, quota or denial", () => {
+  const snapshot = mapRateLimits({
+    ordinaryUsageAllowed: false,
+    rateLimits: {
+      primary: primary(25),
+      credits: { hasCredits: true, unlimited: false, balance: "8.00" },
+      individualLimit: { limit: "50", used: "20", remainingPercent: 120, resetsAt: 123 },
+      spendControlReached: "false",
+      rateLimitReachedType: 3,
+    },
+    rateLimitResetCredits: { availableCount: 0 },
+  });
+  assert.equal(snapshot.fiveHour?.remainingPercent, 75);
+  assert.equal(snapshot.accountHealth.ordinaryUsageAllowed, false);
+  assert.equal(snapshot.accountHealth.credits?.balance, "8.00");
+  assert.equal(snapshot.accountHealth.individualLimit, null);
+  assert.equal(snapshot.accountHealth.spendControlReached, null);
+  assert.equal(snapshot.accountHealth.rateLimitReachedType, null);
+  assert.equal(snapshot.accountHealth.resetCreditsAvailable, 0);
+});
+
 for (const [name, response] of [
   ["missing response", undefined],
   ["missing rate limits", {}],

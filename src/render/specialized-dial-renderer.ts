@@ -1,4 +1,6 @@
-import type { Severity } from "./key-renderer.js";
+import { escapeXml, fitText } from "./svg-text.js";
+import { slidePages, staleLabel } from "./dial-transition.js";
+import { colors, type Severity } from "./usage-style.js";
 
 export type SpecializedCard =
   | {
@@ -25,32 +27,19 @@ export type SpecializedCard =
       tone: Severity;
     };
 
-export type SpecializedDialViewModel =
+export type SpecializedDialViewModel<Card extends SpecializedCard = SpecializedCard> =
   | {
       type: "cards";
       activeIndex: number;
       stale: boolean;
-      cards: SpecializedCard[];
+      staleAge?: string;
+      cards: Card[];
     }
   | {
       type: "message";
       tone: "loading" | "setup" | "empty" | "error";
       title: string;
     };
-
-const colors: Record<Severity, string> = {
-  healthy: "#55C7E8",
-  warning: "#F2B84B",
-  critical: "#FF6B6B",
-};
-
-const xmlEntities: Record<string, string> = {
-  "&": "&amp;",
-  "<": "&lt;",
-  ">": "&gt;",
-  '"': "&quot;",
-  "'": "&apos;",
-};
 
 export function renderSpecializedDial(model: SpecializedDialViewModel): string {
   return model.type === "cards" ? renderCards(model) : renderMessage(model);
@@ -66,17 +55,13 @@ export function renderSpecializedDialTransition(
   const toCard = activeCard(to);
   if (fromCard === null || toCard === null) return renderSpecializedDial(to);
 
-  const position = Math.min(1, Math.max(0, progress));
-  const offset = direction * (1 - position) * 200;
-  const edgeX = direction === 1 ? 0 : 198;
-  return svg(`
-    <g class="stationary-page">${renderCard(fromCard)}</g>
-    <g class="incoming-page" transform="translate(${formatNumber(offset)} 0)">
-      <rect width="200" height="100" fill="#071827"/>
-      ${renderCard(toCard)}
-      <rect class="page-edge" x="${edgeX}" y="0" width="2" height="100" fill="#16394A"/>
-    </g>
-  `);
+  const banner = staleLabel(to.stale ? to : from, true);
+  const pages = slidePages(renderCard(fromCard), renderCard(toCard), direction, progress, "");
+  return svg(withBanner(pages, banner));
+}
+
+function withBanner(content: string, banner: string): string {
+  return banner ? `<g transform="translate(0 12) scale(1 0.87)">${content}</g>${banner}` : content;
 }
 
 function renderCards(model: Extract<SpecializedDialViewModel, { type: "cards" }>): string {
@@ -84,11 +69,10 @@ function renderCards(model: Extract<SpecializedDialViewModel, { type: "cards" }>
   if (card === null) {
     return renderMessage({ type: "message", tone: "empty", title: "Not available" });
   }
-  return svg(`
+  return svg(withBanner(`
     ${renderCard(card)}
-    ${model.stale ? '<text x="173" y="16" class="stale">STALE</text>' : ""}
     ${renderDots(model.activeIndex, model.cards.length, cardColor(card))}
-  `);
+  `, staleLabel(model, true)));
 }
 
 function renderCard(card: SpecializedCard): string {
@@ -124,7 +108,7 @@ function renderMeter(card: Extract<SpecializedCard, { kind: "meter" }>, color: s
     <text x="100" y="55" class="center-value" fill="${color}">${escapeXml(card.value)}</text>
     <rect x="48" y="62" width="104" height="7" rx="3.5" class="special-meter-track"/>
     <rect x="48" y="62" width="${meterWidth(card.percent, 104)}" height="7" rx="3.5" class="special-meter-fill" fill="${color}"/>
-    <text x="100" y="84" class="center-detail">${escapeXml(card.detail)}</text>
+    <text x="100" y="84" class="center-detail"${fitText(card.detail, 20, 152)}>${escapeXml(card.detail)}</text>
   `;
 }
 
@@ -132,7 +116,7 @@ function renderStat(card: Extract<SpecializedCard, { kind: "stat" }>, color: str
   const breakAt = card.value.length > 10 ? card.value.indexOf(" ") : -1;
   const value = breakAt > 0
     ? `<text x="100" y="49" class="stat-value multiline" fill="${color}">${escapeXml(card.value.slice(0, breakAt))}</text><text x="100" y="69" class="stat-value multiline" fill="${color}">${escapeXml(card.value.slice(breakAt + 1))}</text>`
-    : `<text x="100" y="62" class="stat-value" fill="${color}">${escapeXml(card.value)}</text>`;
+    : `<text x="100" y="62" class="stat-value" fill="${color}"${fitText(card.value, 7, 152)}>${escapeXml(card.value)}</text>`;
   return `
     <text x="100" y="26" class="center-label">${escapeXml(card.label)}</text>
     ${value}
@@ -165,7 +149,7 @@ function svg(content: string): string {
     .stat-value.multiline { font-size: 23px; }
     .center-detail { fill: #8FA9B9; font-size: 12px; font-weight: 600; }
     .special-meter-track { fill: #243A47; }
-    .stale { fill: #F2B84B; font-size: 8px; font-weight: 700; text-anchor: end; }
+    .stale { fill: #F2B84B; font-size: 8px; font-weight: 700; text-anchor: middle; }
     .message-brand { fill: #E9F3F8; font-size: 15px; font-weight: 800; text-anchor: middle; }
     .message-title { fill: #8FA9B9; font-size: 12px; font-weight: 600; text-anchor: middle; }
   </style>${content}</svg>`;
@@ -201,12 +185,4 @@ function clampPercent(value: number): number {
 
 function meterWidth(percent: number, width: number): number {
   return Math.round(width * clampPercent(percent)) / 100;
-}
-
-function formatNumber(value: number): string {
-  return String(Math.round(value * 100) / 100);
-}
-
-function escapeXml(value: string): string {
-  return value.replace(/[&<>"']/gu, (character) => xmlEntities[character] ?? character);
 }

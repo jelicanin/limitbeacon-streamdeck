@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { normalizeNeoSettings } from "../../src/domain/neo-settings.js";
+import { neoQuota } from "../../src/actions/quota-view.js";
+import { normalizeNeoSettings, type NeoSettings } from "../../src/domain/neo-settings.js";
 import { mapLimitGroups } from "../../src/domain/limit-groups.js";
 import { renderNeo } from "../../src/render/neo-renderer.js";
 import type { UsageServiceState } from "../../src/services/usage-service.js";
@@ -32,17 +33,28 @@ const state: UsageServiceState = {
   collection,
 };
 
+test("Neo draws a prepared message without querying a connection or reading settings", () => {
+  const svg = renderNeo({ type: "message", title: "Quota <paused>", detail: "Check A & B" });
+  assert.match(svg, />Quota &lt;paused&gt;</u);
+  assert.match(svg, />Check A &amp; B</u);
+  assert.doesNotMatch(svg, /\d+%/u);
+});
+
+function display(state: UsageServiceState, settings: NeoSettings, now = 0): string {
+  return renderNeo(neoQuota(state, settings, now).model);
+}
+
 test("Neo respects explicit included-usage denial even when quota remains", () => {
   const denied = structuredClone(state);
   denied.collection!.groups[0]!.snapshot!.accountHealth.ordinaryUsageAllowed = false;
-  const svg = renderNeo(denied, normalizeNeoSettings({}), 0);
+  const svg = display(denied, normalizeNeoSettings({}), 0);
   assert.match(svg, /Usage blocked/);
   assert.match(svg, /Check Codex/);
   assert.doesNotMatch(svg, /80%/);
 });
 
 test("Neo keeps each selected group's percent, label and real duration on its 232x50 canvas", () => {
-  const svg = renderNeo(
+  const svg = display(
     state,
     { limitGroupId: "other", window: "automatic" },
     0,
@@ -57,10 +69,10 @@ test("Neo keeps each selected group's percent, label and real duration on its 23
 
 test("Neo explicit window selection never substitutes an available different window", () => {
   assert.match(
-    renderNeo(state, { limitGroupId: "other", window: "secondary" }, 0),
+    display(state, { limitGroupId: "other", window: "secondary" }, 0),
     /60%/,
   );
-  const missing = renderNeo(
+  const missing = display(
     state,
     { limitGroupId: "codex", window: "secondary" },
     0,
@@ -68,7 +80,7 @@ test("Neo explicit window selection never substitutes an available different win
   assert.match(missing, /Window unavailable/);
   assert.doesNotMatch(missing, /80%|0%/);
   assert.match(
-    renderNeo(state, { limitGroupId: "gone", window: "automatic" }, 0),
+    display(state, { limitGroupId: "gone", window: "automatic" }, 0),
     /Group unavailable/,
   );
 });
@@ -77,7 +89,7 @@ test("Neo marks cached readings stale and distinguishes unavailable from zero re
   const cached = structuredClone(state);
   cached.collection!.groups.find((g) => g.id === "other")!.snapshot!.stale =
     true;
-  const svg = renderNeo(
+  const svg = display(
     cached,
     { limitGroupId: "other", window: "automatic" },
     0,
@@ -86,14 +98,22 @@ test("Neo marks cached readings stale and distinguishes unavailable from zero re
   assert.match(svg, /30%/);
   const exhausted = structuredClone(state);
   exhausted.collection!.groups[0]!.snapshot!.fiveHour!.remainingPercent = 0;
-  assert.match(renderNeo(exhausted, normalizeNeoSettings({}), 0), /0%/);
+  assert.match(display(exhausted, normalizeNeoSettings({}), 0), /0%/);
   assert.match(
-    renderNeo(
+    display(
       { status: "loading", error: null, snapshot: null },
       normalizeNeoSettings({}),
     ),
     /Codex is starting/,
   );
+});
+
+test("Neo displays the age of stale data", () => {
+  const cached = structuredClone(state);
+  const snapshot = cached.collection!.groups.find((g) => g.id === "other")!.snapshot!;
+  snapshot.stale = true;
+  snapshot.capturedAt = 1_000;
+  assert.match(display(cached, { limitGroupId: "other", window: "automatic" }, 721_000), /STALE · 12m/);
 });
 
 test("Neo settings preserve only supported group and window selections", () => {

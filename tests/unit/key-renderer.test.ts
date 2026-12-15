@@ -62,6 +62,13 @@ test("stale state keeps values visible", () => {
   assert.match(svg, />76%</u);
 });
 
+test("stale state displays the age of the last successful reading", () => {
+  const svg = renderKey(usage({ stale: true, staleAge: "12m" }));
+  assert.match(svg, />STALE · 12m</u);
+  assert.match(svg, /transform="translate\(0 12\) scale\(1 0\.9\)"/u);
+  assert.match(svg, />76%</u);
+});
+
 test("setup and error states use short actionable labels", () => {
   assert.match(
     renderKey({ type: "message", tone: "setup", title: "Install Codex", hint: "Open setup" }),
@@ -108,4 +115,37 @@ test("ring reset stays unavailable when Codex supplies no reset time", () => {
   const svg = renderKey(usage({displayStyle: "rings", window: {label: "5H", percent: 76, reset: null, severity: "healthy"}}));
   assert.equal(svg.match(/>Reset —</gu)?.length, 1);
   assert.doesNotMatch(svg, />No reset</u);
+});
+
+test("both key styles use the same short label for a missing reset", () => {
+  for (const displayStyle of ["bars", "rings"] as const) {
+    const svg = renderKey(usage({ displayStyle, window: { ...usage().window, reset: null } }));
+    assert.match(svg, />Reset —</u);
+  }
+});
+
+test("long group names stay within the key without clipping the reset time", () => {
+  for (const displayStyle of ["bars", "rings"] as const) {
+    const svg = renderKey(usage({
+      displayStyle, groupLabel: "W & " + "W".repeat(32),
+      window: { ...usage().window, reset: "12/31, 11:59 PM" },
+    }));
+    for (const value of ["W &amp; WWWWWWWWWWWWWWW…", "12/31, 11:59 PM"]) {
+      const match = [...svg.matchAll(/<text [^>]*textLength="(\d+)"[^>]*>([^<]*)<\/text>/gu)]
+        .find(([, , text]) => text === value);
+      assert.ok(match && Number(match[1]) <= 132, value);
+    }
+    assert.equal(svg.match(/>76%</gu)?.length, 1);
+  }
+});
+
+test("the full percentage stays inside the key ring with space for its stroke", () => {
+  const svg = renderKey(usage({
+    displayStyle: "rings", stale: true, staleAge: "1h", groupLabel: "Research",
+    window: { ...usage().window, percent: 100 },
+  }));
+  const radius = Number(svg.match(/r="(\d+)" class="ring-track"/u)?.[1]);
+  const width = Number(svg.match(/textLength="(\d+)"[^>]*>100%</u)?.[1]);
+  assert.ok(width > 0 && width <= 2 * radius - 16);
+  assert.equal(svg.match(/>STALE · 1h</gu)?.length, 1);
 });

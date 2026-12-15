@@ -33,7 +33,6 @@ class FakeService {
   state: UsageServiceState = readyState;
   subscribers = new Set<UsageSubscriber>();
   refreshCount = 0;
-  rerenderCount = 0;
 
   subscribe(subscriber: UsageSubscriber): () => void {
     this.subscribers.add(subscriber);
@@ -47,7 +46,6 @@ class FakeService {
   }
 
   rerender(): void {
-    this.rerenderCount += 1;
     for (const subscriber of this.subscribers) subscriber(this.state);
   }
 }
@@ -78,6 +76,17 @@ function latestSvg(key: FakeKey): string {
   return decodeURIComponent(image.slice("data:image/svg+xml,".length));
 }
 
+test("stale key shows age since its last successful reading", () => {
+  const service = new FakeService();
+  service.state = structuredClone(readyState);
+  service.state.status = "stale";
+  service.state.snapshot!.capturedAt = Date.now() - 12 * 60_000;
+  const controller = new CodexLimitsController(service);
+  const key = new FakeKey("stale-age");
+  controller.appear(key, {});
+  assert.match(latestSvg(key), /STALE · 12m/);
+});
+
 test("appearing and disappearing keys subscribe and unsubscribe", () => {
   const service = new FakeService();
   const controller = new CodexLimitsController(service);
@@ -88,6 +97,27 @@ test("appearing and disappearing keys subscribe and unsubscribe", () => {
   assert.match(latestSvg(key), />80%</u);
   assert.match(latestSvg(key), />1D <tspan[^>]*>●<\/tspan> LEFT<\/text>/u);
 
+  controller.disappear(key.id);
+  assert.equal(service.subscribers.size, 0);
+});
+
+test("a key with broken saved thresholds retains its group and window and recovers in place", () => {
+  const service = new FakeService();
+  service.state = { ...readyState, collection: mapLimitGroups({ rateLimitsByLimitId: {
+    codex: { primary: { usedPercent: 10 } },
+    research: { limitName: "Research", primary: { usedPercent: 20 }, secondary: { usedPercent: 70 } },
+  } }) };
+  const controller = new CodexLimitsController(service);
+  const key = new FakeKey("saved");
+  const selection = { limitGroupId: "research", window: "secondary", basis: "used" };
+  controller.appear(key, { ...selection, warningThreshold: 35, criticalThreshold: 45 });
+  assert.equal(key.alertCount, 1);
+  assert.match(latestSvg(key), />Research</u);
+  assert.match(latestSvg(key), />70%</u);
+  controller.keySettingsChanged(key.id, { ...selection, basis: "remaining", criticalThreshold: 10, refreshMinutes: -1 });
+  assert.match(latestSvg(key), />30%</u);
+  assert.equal(key.alertCount, 1);
+  assert.equal(service.refreshCount, 0);
   controller.disappear(key.id);
   assert.equal(service.subscribers.size, 0);
 });
@@ -132,7 +162,7 @@ test("key settings changes rerender cache without refreshing", () => {
 
   controller.keySettingsChanged(key.id, { basis: "used" });
 
-  assert.equal(service.rerenderCount, 1);
+  assert.equal(key.images.length, 2);
   assert.equal(service.refreshCount, 0);
   assert.match(latestSvg(key), />20%</u);
 });
@@ -149,6 +179,7 @@ test("key display style changes only the selected key", () => {
 
   assert.match(latestSvg(ringKey), /class="ring-fill"/u);
   assert.match(latestSvg(barKey), /class="meter-fill"/u);
+  assert.equal(barKey.images.length, 1, "an unrelated key must receive no extra image");
 });
 
 test("two keys keep independent display settings", () => {
@@ -190,10 +221,13 @@ test("error state renders without throwing", () => {
   assert.match(latestSvg(key), />Could not refresh</u);
 });
 
-test("property inspector receives the current connection status", () => {
+test("opening the property inspector delivers the current status without redrawing any key", () => {
   const service = new FakeService();
   const controller = new CodexLimitsController(service);
-  controller.appear(new FakeKey("key-1"), {});
+  const first = new FakeKey("key-1");
+  const second = new FakeKey("key-2");
+  controller.appear(first, {});
+  controller.appear(second, {});
   const messages: unknown[] = [];
 
   controller.inspectorAppeared("key-1", async (payload) => {
@@ -201,6 +235,7 @@ test("property inspector receives the current connection status", () => {
   });
 
   assert.deepEqual(messages.at(-1), { status: "connected", lastSuccessAt: 1_000 });
+  assert.deepEqual([first.images.length, second.images.length, service.refreshCount], [1, 1, 0]);
 });
 
 

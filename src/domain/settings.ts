@@ -1,26 +1,38 @@
 import { normalizeGroupSelection } from "./limit-groups.js";
 
-export type LimitBeaconSettings = {
+export type QuotaSelection = {
   limitGroupId: string;
   window: "automatic" | "primary" | "secondary";
+};
+
+export type KeySettings = QuotaSelection & {
   basis: "remaining" | "used";
   displayStyle: "bars" | "rings";
-  refreshMinutes: number;
   warningThreshold: number;
   criticalThreshold: number;
   resetStyle: "countdown" | "local-time";
+};
+
+export type ConnectionSettings = {
+  refreshMinutes: number;
   codexExecutable: string;
 };
 
-const DEFAULT_SETTINGS: LimitBeaconSettings = {
+export type LimitBeaconSettings = KeySettings & ConnectionSettings;
+
+const DEFAULT_KEY_SETTINGS: KeySettings = {
   limitGroupId: "",
   window: "automatic",
   basis: "remaining",
   displayStyle: "bars",
-  refreshMinutes: 5,
   warningThreshold: 35,
   criticalThreshold: 15,
   resetStyle: "countdown",
+};
+
+const DEFAULT_SETTINGS: LimitBeaconSettings = {
+  ...DEFAULT_KEY_SETTINGS,
+  refreshMinutes: 5,
   codexExecutable: "",
 };
 
@@ -40,30 +52,23 @@ function readPercentage(value: unknown, field: string): number {
   return value;
 }
 
-export function normalizeSettings(raw: unknown): LimitBeaconSettings {
+function settingsRecord(raw: unknown): UnknownSettings {
   if (raw === undefined || raw === null) {
-    return { ...DEFAULT_SETTINGS };
+    return {};
   }
   if (typeof raw !== "object" || Array.isArray(raw)) {
     throw new TypeError("settings must be an object");
   }
 
-  const settings = raw as UnknownSettings;
-  const window = valueOrDefault(settings, "window");
-  if (window !== "automatic" && window !== "primary" && window !== "secondary") {
-    throw new TypeError('window must be "automatic", "primary", or "secondary"');
-  }
+  return raw as UnknownSettings;
+}
 
-  const basis = valueOrDefault(settings, "basis");
-  if (basis !== "remaining" && basis !== "used") {
-    throw new TypeError('basis must be "remaining" or "used"');
-  }
+export function normalizeSettings(raw: unknown): LimitBeaconSettings {
+  return { ...normalizeKeySettings(raw), ...normalizeConnectionSettings(raw) };
+}
 
-  const displayStyle = valueOrDefault(settings, "displayStyle");
-  if (displayStyle !== "bars" && displayStyle !== "rings") {
-    throw new TypeError('displayStyle must be "bars" or "rings"');
-  }
-
+export function normalizeConnectionSettings(raw: unknown): ConnectionSettings {
+  const settings = settingsRecord(raw);
   const refreshMinutes = valueOrDefault(settings, "refreshMinutes");
   if (
     typeof refreshMinutes !== "number" ||
@@ -74,39 +79,65 @@ export function normalizeSettings(raw: unknown): LimitBeaconSettings {
     throw new RangeError("refreshMinutes must be an integer between 1 and 60");
   }
 
-  const warningThreshold = readPercentage(
-    valueOrDefault(settings, "warningThreshold"),
-    "warningThreshold",
-  );
-  const criticalThreshold = readPercentage(
-    valueOrDefault(settings, "criticalThreshold"),
-    "criticalThreshold",
-  );
-  if (criticalThreshold > warningThreshold) {
-    throw new RangeError(
-      "criticalThreshold must be less than or equal to warningThreshold",
-    );
-  }
-
-  const resetStyle = valueOrDefault(settings, "resetStyle");
-  if (resetStyle !== "countdown" && resetStyle !== "local-time") {
-    throw new TypeError('resetStyle must be "countdown" or "local-time"');
-  }
-
   const codexExecutable = valueOrDefault(settings, "codexExecutable");
   if (typeof codexExecutable !== "string") {
     throw new TypeError("codexExecutable must be a string");
   }
 
+  return { refreshMinutes, codexExecutable };
+}
+
+export function normalizeKeySettings(raw: unknown): KeySettings {
+  const { settings, error } = readStoredKeySettings(raw);
+  if (error) throw error;
+  return settings;
+}
+
+// A saved profile must remain editable even if part of it is no longer valid.
+export function readStoredKeySettings(raw: unknown): { settings: KeySettings; error: Error | null } {
+  let input: UnknownSettings;
+  try {
+    input = settingsRecord(raw);
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    return { settings: { ...DEFAULT_KEY_SETTINGS }, error };
+  }
+
+  let error: Error | null = null;
+  function choice<K extends "window" | "basis" | "displayStyle" | "resetStyle">(
+    field: K, options: KeySettings[K][],
+  ): KeySettings[K] {
+    const value = valueOrDefault(input, field);
+    const match = options.find(option => option === value);
+    if (match !== undefined) return match;
+    error ??= new TypeError(`Invalid ${field}`);
+    return DEFAULT_SETTINGS[field];
+  }
+
+  const window = choice("window", ["automatic", "primary", "secondary"]);
+  const basis = choice("basis", ["remaining", "used"]);
+  const displayStyle = choice("displayStyle", ["bars", "rings"]);
+  const resetStyle = choice("resetStyle", ["countdown", "local-time"]);
+  let warningThreshold: number;
+  let criticalThreshold: number;
+  try {
+    warningThreshold = readPercentage(valueOrDefault(input, "warningThreshold"), "warningThreshold");
+    criticalThreshold = readPercentage(valueOrDefault(input, "criticalThreshold"), "criticalThreshold");
+    if (criticalThreshold > warningThreshold) {
+      throw new RangeError("criticalThreshold must be less than or equal to warningThreshold");
+    }
+  } catch (cause) {
+    if (!(cause instanceof RangeError)) throw cause;
+    error ??= cause;
+    warningThreshold = DEFAULT_SETTINGS.warningThreshold;
+    criticalThreshold = DEFAULT_SETTINGS.criticalThreshold;
+  }
+
   return {
-    limitGroupId: normalizeGroupSelection(settings.limitGroupId),
-    window,
-    basis,
-    displayStyle,
-    refreshMinutes,
-    warningThreshold,
-    criticalThreshold,
-    resetStyle,
-    codexExecutable,
+    settings: {
+      limitGroupId: normalizeGroupSelection(input.limitGroupId),
+      window, basis, displayStyle, warningThreshold, criticalThreshold, resetStyle,
+    },
+    error,
   };
 }

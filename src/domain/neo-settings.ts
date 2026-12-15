@@ -1,9 +1,8 @@
 import { normalizeGroupSelection } from "./limit-groups.js";
+import type { QuotaSelection } from "./settings.js";
 
-export type NeoSettings = {
-  limitGroupId: string;
-  window: "automatic" | "primary" | "secondary";
-};
+export type NeoSettings = QuotaSelection;
+
 export function normalizeNeoSettings(raw: unknown): NeoSettings {
   const value =
     typeof raw === "object" && raw !== null && !Array.isArray(raw)

@@ -1,4 +1,10 @@
-import { normalizeSettings, type LimitBeaconSettings } from "../domain/settings.js";
+import {
+  normalizeConnectionSettings,
+  normalizeKeySettings,
+  readStoredKeySettings,
+  type KeySettings,
+} from "../domain/settings.js";
+import { readConnectionSettings, type ConnectionSettings } from "../domain/connection-settings.js";
 import { normalizeDialSettings, type DialSettings } from "../domain/dial-settings.js";
 import { normalizeNeoSettings } from "../domain/neo-settings.js";
 import {
@@ -35,7 +41,10 @@ const tabButtons = document.querySelectorAll<HTMLButtonElement>("[role=tab]");
 const keySettingNames = new Set([
   "basis", "displayStyle", "resetStyle", "warningThreshold", "criticalThreshold", "limitGroupId", "window",
 ]);
-const globalSettingNames = new Set(["refreshMinutes", "codexExecutable"]);
+const defaults = normalizeConnectionSettings(undefined);
+let connection: Partial<ConnectionSettings> | undefined;
+let pendingConnection: Partial<ConnectionSettings> = {};
+let editingExecutable = false;
 const DIAL_ACTION_ID = "com.jelicanin.limitbeacon.limit-browser";
 const SPECIALIZED_DIALS = new Map([
   ["com.jelicanin.limitbeacon.daily-tokens", {
@@ -66,6 +75,9 @@ let dialSettings = normalizeDialSettings(undefined);
 
 window.connectElgatoStreamDeckSocket = (port, inspectorId, registerEvent, info, actionInfo) => {
   propertyInspectorId = inspectorId;
+  connection = undefined;
+  pendingConnection = {};
+  editingExecutable = false;
   const action = readActionInfo(actionInfo);
   actionId = action.id;
   isBrowserDialInspector = action.id === DIAL_ACTION_ID;
@@ -118,10 +130,36 @@ for (const link of document.querySelectorAll<HTMLAnchorElement>("[data-open-url]
   });
 }
 
+// Keep the draft and caret in the input until the user commits the edit.
+form.addEventListener("input", (event) => {
+  if (event.target instanceof HTMLInputElement && event.target.name === "codexExecutable") {
+    editingExecutable = true;
+  }
+});
+
+// Clearing a draft back to its initial empty value can leave focus without a change event.
+form.addEventListener("focusout", (event) => {
+  if (editingExecutable && event.target instanceof HTMLInputElement && event.target.name === "codexExecutable") {
+    commitExecutable(event.target.value);
+  }
+});
+
+function commitExecutable(value: string): void {
+  editingExecutable = false;
+  saveGlobalEdit({ codexExecutable: value });
+}
+
 form.addEventListener("change", (event) => {
   const name = event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement
     ? event.target.name
     : "";
+  if (name === "refreshMinutes" || name === "codexExecutable") {
+    const value = new FormData(form).get(name);
+    if (typeof value !== "string") return;
+    if (name === "codexExecutable") commitExecutable(value);
+    else saveGlobalEdit({ refreshMinutes: Number(value) });
+    return;
+  }
   if (name === "limitGroupId") selectedGroupId = groupSelect.value;
   if (isNeoInspector && (name === "limitGroupId" || name === "window")) {
     neoSettings = normalizeNeoSettings({limitGroupId:selectedGroupId,
@@ -139,20 +177,14 @@ form.addEventListener("change", (event) => {
     });
     return;
   }
-  const settings = readForm();
-  if (settings === null) return;
   if (!isDialInspector && !isNeoInspector && keySettingNames.has(name)) {
+    const settings = readKeyForm();
+    if (settings === null) return;
     send({
       event: "setSettings",
       action: actionId,
       context: propertyInspectorId,
-      payload: keySettings(settings),
-    });
-  } else if (globalSettingNames.has(name)) {
-    send({
-      event: "setGlobalSettings",
-      context: propertyInspectorId,
-      payload: globalSettings(settings),
+      payload: settings,
     });
   }
 });
@@ -170,8 +202,10 @@ function receive(raw: unknown): void {
     }
     if (message.event === "didReceiveGlobalSettings") setGlobalForm(payload.settings);
     if (message.event === "sendToPropertyInspector" && isStatus(payload.status)) {
-      if (Array.isArray(payload.limitGroups)) {
-        groupOptions = payload.limitGroups.filter((group): group is {id: string; label: string; available: boolean} =>
+      // Status messages describe the current account. A cleared collection revokes its old labels.
+      if (groupsReceived || Array.isArray(payload.limitGroups)) {
+        const groups: unknown[] = Array.isArray(payload.limitGroups) ? payload.limitGroups : [];
+        groupOptions = groups.filter((group): group is {id: string; label: string; available: boolean} =>
           isRecord(group) && typeof group.id === "string" && group.id.length > 0 && group.id.length <= 256
           && typeof group.label === "string" && group.label.length <= 80 && typeof group.available === "boolean");
         groupsReceived = true;
@@ -235,41 +269,82 @@ function configureInspector(): void {
 }
 
 function setKeyForm(raw: unknown): void {
-  const settings = normalizeSettings(raw);
+  const { settings } = readStoredKeySettings(raw);
   selectedGroupId = settings.limitGroupId;
   renderGroupOptions();
   setField("window", settings.window);
   setField("basis", settings.basis);
   setField("displayStyle", settings.displayStyle);
   setField("resetStyle", settings.resetStyle);
-  setField("warningThreshold", settings.warningThreshold);
-  setField("criticalThreshold", settings.criticalThreshold);
+  // Keep the original draft visible so correcting one threshold preserves the other.
+  for (const name of ["warningThreshold", "criticalThreshold"] as const) {
+    const value = isRecord(raw) && Object.hasOwn(raw, name) ? raw[name] : settings[name];
+    setField(name, typeof value === "number" && Number.isFinite(value) ? value : "");
+  }
+  readKeyForm();
+}
+
+function saveGlobalEdit(edit: Partial<ConnectionSettings>): void {
+  if (!readConnectionSettings(edit, defaults).valid) return;
+  Object.assign(pendingConnection, edit);
+  flushGlobalEdits();
+}
+
+function flushGlobalEdits(): void {
+  // The host replaces the entire record. Never fill loading or broken fields with defaults.
+  if (editingExecutable || !connection || Object.keys(pendingConnection).length === 0) return;
+  const updated = { ...connection, ...pendingConnection };
+  if (updated.refreshMinutes === undefined || updated.codexExecutable === undefined) return;
+  connection = updated;
+  pendingConnection = {};
+  send({ event: "setGlobalSettings", context: propertyInspectorId, payload: connection });
 }
 
 function setGlobalForm(raw: unknown): void {
-  const settings = normalizeSettings(raw);
-  setField("refreshMinutes", settings.refreshMinutes);
-  setField("codexExecutable", settings.codexExecutable);
+  if (!isRecord(raw)) return;
+  const { refreshMinutes = defaults.refreshMinutes, codexExecutable = defaults.codexExecutable } = raw;
+  const interval = readConnectionSettings({ refreshMinutes }, defaults);
+  const path = readConnectionSettings({ codexExecutable }, defaults);
+  const valid = interval.valid && path.valid;
+  if (!valid && connection?.refreshMinutes !== undefined && connection.codexExecutable !== undefined) return;
+  // Defaults are safe for valid records only. A malformed partial reply can precede
+  // a complete one, and another edit may arrive between the two replies.
+  connection = {};
+  if (interval.valid && (valid || raw.refreshMinutes !== undefined)) {
+    connection.refreshMinutes = interval.settings.refreshMinutes;
+  }
+  if (path.valid && (valid || raw.codexExecutable !== undefined)) {
+    connection.codexExecutable = path.settings.codexExecutable;
+  }
+  const draft = { ...connection, ...pendingConnection };
+  setField("refreshMinutes", draft.refreshMinutes ?? "");
+  if (!editingExecutable) setField("codexExecutable", draft.codexExecutable ?? "");
+  flushGlobalEdits();
 }
 
-function readForm(): LimitBeaconSettings | null {
+function readKeyForm(): KeySettings | null {
   const data = new FormData(form);
+  const threshold = (name: string) => {
+    const value = data.get(name);
+    return typeof value === "string" && value.trim() !== "" ? Number(value) : NaN;
+  };
   try {
-    const settings = normalizeSettings({
+    const settings = normalizeKeySettings({
       limitGroupId: selectedGroupId,
       window: data.get("window") ?? "automatic",
       basis: data.get("basis"),
       displayStyle: data.get("displayStyle"),
       resetStyle: data.get("resetStyle"),
-      warningThreshold: Number(data.get("warningThreshold")),
-      criticalThreshold: Number(data.get("criticalThreshold")),
-      refreshMinutes: Number(data.get("refreshMinutes")),
-      codexExecutable: data.get("codexExecutable"),
+      warningThreshold: threshold("warningThreshold"),
+      criticalThreshold: threshold("criticalThreshold"),
     });
     thresholdError.hidden = true;
     return settings;
-  } catch {
-    thresholdError.hidden = false;
+  } catch (error) {
+    if (error instanceof RangeError) {
+      thresholdError.textContent = "Enter thresholds from 0 to 100. Critical must not be higher than warning.";
+      thresholdError.hidden = false;
+    }
     return null;
   }
 }
@@ -338,25 +413,6 @@ function readActionInfo(raw: string): { id: string; settings: unknown } {
   } catch {
     return { id: "", settings: undefined };
   }
-}
-
-function keySettings(settings: LimitBeaconSettings): object {
-  return {
-    limitGroupId: settings.limitGroupId,
-    window: settings.window,
-    basis: settings.basis,
-    displayStyle: settings.displayStyle,
-    resetStyle: settings.resetStyle,
-    warningThreshold: settings.warningThreshold,
-    criticalThreshold: settings.criticalThreshold,
-  };
-}
-
-function globalSettings(settings: LimitBeaconSettings): object {
-  return {
-    refreshMinutes: settings.refreshMinutes,
-    codexExecutable: settings.codexExecutable,
-  };
 }
 
 function selectTab(selected: HTMLButtonElement): void {
