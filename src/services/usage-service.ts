@@ -1,7 +1,7 @@
 import type { UsageSnapshot } from "../domain/usage.js";
-import type { UsageCollection } from "../domain/limit-groups.js";
+import { automaticGroupId, resetCreditsFor, type UsageCollection } from "../domain/limit-groups.js";
 import type { TokenUsageSnapshot } from "../domain/token-usage.js";
-import type { UsageProvider } from "../providers/codex-app-server-provider.js";
+import { InvalidRateLimitsError, type UsageProvider } from "../providers/codex-app-server-provider.js";
 
 const DEFAULT_REFRESH_INTERVAL_MS = 5 * 60_000;
 const COUNTDOWN_INTERVAL_MS = 60_000;
@@ -33,9 +33,12 @@ export interface UsageServiceTimerDependencies {
   clearInterval(id: unknown): void;
 }
 
+type UsageWarning = "subscriber-failed" | "invalid-account-metric";
+
 export type UsageServiceOptions = {
   refreshIntervalMs?: number;
   timers?: UsageServiceTimerDependencies;
+  onWarning?: (reason: UsageWarning) => void;
 };
 
 const defaultTimers: UsageServiceTimerDependencies = {
@@ -49,6 +52,7 @@ export class UsageService {
   readonly #unsubscribeAccountUpdates: () => void;
   #refreshIntervalMs: number;
   readonly #timers: UsageServiceTimerDependencies;
+  readonly #onWarning: UsageServiceOptions["onWarning"];
   readonly #subscribers = new Set<UsageSubscriber>();
   readonly #tokenSubscribers = new Set<TokenUsageSubscriber>();
   #state: UsageServiceState = { status: "idle", snapshot: null, error: null };
@@ -60,6 +64,8 @@ export class UsageService {
   #inFlight: Promise<UsageServiceState> | undefined;
   #refreshQueued = false;
   #usageEpoch = 0;
+  // An account update clears all readings before the next identity is known.
+  #denial: { accountId: string; capturedAt: number } | undefined;
   #tokenInFlight: Promise<TokenUsageServiceState> | undefined;
   #tokenEpoch = 0;
   #pollTimer: unknown;
@@ -69,6 +75,7 @@ export class UsageService {
 
   constructor(provider: UsageProvider, options: UsageServiceOptions = {}) {
     this.#provider = provider;
+    this.#onWarning = options.onWarning;
     this.#unsubscribeProviderUpdates =
       provider.subscribeUpdates?.(() => {
         if (this.#closed || this.#subscribers.size === 0) return;
@@ -86,8 +93,8 @@ export class UsageService {
       this.#inFlight = undefined;
       this.#refreshQueued = false;
       this.#state = { status: "idle", snapshot: null, error: null };
-      this.#notify();
       this.#invalidateTokenUsage();
+      this.#notify();
       if (this.#subscribers.size > 0) void this.refresh().catch(() => {});
     }) ?? (() => {});
     this.#refreshIntervalMs =
@@ -108,7 +115,7 @@ export class UsageService {
 
     const wasInactive = this.#subscriberCount() === 0;
     this.#subscribers.add(subscriber);
-    subscriber(this.#state);
+    void this.#deliver(subscriber, this.#state);
     if (wasInactive) {
       this.#startTimers();
     }
@@ -136,7 +143,7 @@ export class UsageService {
 
     const wasInactive = this.#subscriberCount() === 0;
     this.#tokenSubscribers.add(subscriber);
-    subscriber(this.#tokenState);
+    void this.#deliver(subscriber, this.#tokenState);
     if (wasInactive) this.#startTimers();
     if (this.#tokenSubscribers.size === 1) {
       void this.refreshTokenUsage().catch(() => {
@@ -196,61 +203,27 @@ export class UsageService {
       .then(() => this.#provider.read())
       .then((incoming) => {
         if (epoch !== this.#usageEpoch) throw new Error("Account changed during usage refresh");
-        const previous = this.#state.collection;
-        const accountId = incoming.accountId ?? null;
-        const previousAccountId = previous?.accountId ?? null;
-        const accountChanged = accountId !== previousAccountId;
-        const permission = incoming.ordinaryUsageAllowed ?? null;
-        const ordinaryUsageAllowed =
-          permission === null &&
-          accountId !== null &&
-          accountId === previousAccountId &&
-          previous?.ordinaryUsageAllowed === false
-            ? false
-            : permission;
-        const collection = {
-          ...incoming,
-          accountId,
-          ordinaryUsageAllowed,
-          groups: incoming.groups.map((group) => {
-            const old = accountChanged || accountId === null
-              ? null
-              : previous?.groups.find((candidate) => candidate.id === group.id)
-                  ?.snapshot;
-            const snapshot =
-              group.snapshot ?? (old == null ? null : { ...old, stale: true });
-            return snapshot === null
-              ? group
-              : {
-                  ...group,
-                  snapshot: {
-                    ...snapshot,
-                    accountHealth: {
-                      ...snapshot.accountHealth,
-                      ordinaryUsageAllowed,
-                    },
-                  },
-                };
-          }),
-        };
-        this.#state = selectUsageGroup(
-          { status: "ready", snapshot: null, error: null, collection },
-          "",
-        );
-        if (accountChanged) this.#invalidateTokenUsage();
-        this.#notify();
+        this.#acceptLimits(incoming, null);
         return this.#state;
       })
       .catch((error: unknown) => {
         const normalized =
           error instanceof Error ? error : new Error("Usage refresh failed");
         if (epoch !== this.#usageEpoch) throw normalized;
+        if (error instanceof InvalidRateLimitsError) {
+          this.#acceptLimits(error.limits, error);
+          throw error;
+        }
         const previous = this.#state.snapshot;
         const collection =
           this.#state.collection === undefined
             ? undefined
             : {
                 ...this.#state.collection,
+                stale: true,
+                ...(this.#state.collection.denial ? {
+                  denial: { ...this.#state.collection.denial, stale: true },
+                } : {}),
                 groups: this.#state.collection.groups.map((group) => ({
                   ...group,
                   snapshot:
@@ -336,6 +309,7 @@ export class UsageService {
       return this.#closePromise;
     }
     this.#closed = true;
+    this.#denial = undefined;
     this.#unsubscribeProviderUpdates();
     this.#unsubscribeAccountUpdates();
     this.#stopTimers();
@@ -343,6 +317,62 @@ export class UsageService {
     this.#tokenSubscribers.clear();
     this.#closePromise = this.#provider.close();
     return this.#closePromise;
+  }
+
+  #acceptLimits(incoming: UsageCollection, error: InvalidRateLimitsError | null): void {
+    if (incoming.groups.some(group => group.snapshot?.accountHealth.hasInvalidMetrics)) {
+      void this.#warn("invalid-account-metric");
+    }
+    const previous = this.#state.collection;
+    const accountId = incoming.accountId ?? null;
+    const previousAccountId = previous?.accountId ?? null;
+    const accountChanged = accountId !== previousAccountId;
+    const permission = incoming.ordinaryUsageAllowed ?? null;
+    if (permission === false && accountId !== null) {
+      this.#denial = { accountId, capturedAt: incoming.capturedAt };
+    } else if (permission === true || this.#denial?.accountId !== accountId) {
+      this.#denial = undefined;
+    }
+    const ordinaryUsageAllowed = this.#denial ? false : permission;
+    const collection = {
+      ...incoming,
+      accountId,
+      ordinaryUsageAllowed,
+      ...(ordinaryUsageAllowed === false ? {
+        denial: { capturedAt: this.#denial?.capturedAt ?? incoming.capturedAt, stale: permission !== false },
+      } : {}),
+      groups: incoming.groups.map((group) => {
+        const old = accountChanged || accountId === null
+          ? null
+          : previous?.groups.find((candidate) => candidate.id === group.id)
+              ?.snapshot;
+        const snapshot =
+          group.snapshot ?? (old == null ? null : { ...old, stale: true });
+        return snapshot === null
+          ? group
+          : {
+              ...group,
+              snapshot: {
+                ...snapshot,
+                accountHealth: {
+                  ...snapshot.accountHealth,
+                  resetCreditsAvailable: resetCreditsFor(snapshot, incoming),
+                  ordinaryUsageAllowed,
+                },
+              },
+            };
+      }),
+    };
+    // Only fall back to cached readings when no group supplied a fresh one.
+    if (!incoming.groups.some(group => group.snapshot !== null)) {
+      collection.defaultGroupId = automaticGroupId(collection.groups, incoming.defaultGroupId);
+    }
+    this.#state = selectUsageGroup(
+      { status: "ready", snapshot: null, error, collection },
+      "",
+    );
+    if (accountChanged) this.#invalidateTokenUsage();
+    this.#notify();
   }
 
   #finishRefresh(operation: Promise<UsageServiceState>): void {
@@ -386,7 +416,7 @@ export class UsageService {
       }
     }, this.#refreshIntervalMs);
     this.#countdownTimer = this.#timers.setInterval(
-      () => this.rerender(),
+      () => { this.rerender(); this.#notifyTokens(); },
       COUNTDOWN_INTERVAL_MS,
     );
   }
@@ -402,20 +432,48 @@ export class UsageService {
     }
   }
 
+  async #warn(reason: UsageWarning): Promise<void> {
+    try {
+      await this.#onWarning?.(reason);
+    } catch {
+      // Logging must not interrupt delivery to the remaining displays.
+    }
+  }
+
+  // Dispatch immediately and handle async failures without waiting for a slow display.
+  async #deliver<T>(subscriber: (state: T) => unknown, state: T): Promise<void> {
+    try {
+      await subscriber(state);
+    } catch {
+      void this.#warn("subscriber-failed");
+    }
+  }
+
   #notify(): void {
     for (const subscriber of this.#subscribers) {
-      subscriber(this.#state);
+      void this.#deliver(subscriber, this.#state);
     }
   }
 
   #notifyTokens(): void {
-    for (const subscriber of this.#tokenSubscribers)
-      subscriber(this.#tokenState);
+    for (const subscriber of this.#tokenSubscribers) {
+      void this.#deliver(subscriber, this.#tokenState);
+    }
   }
 
   #subscriberCount(): number {
     return this.#subscribers.size + this.#tokenSubscribers.size;
   }
+}
+
+export function sameUsageContext(previous: UsageServiceState, next: UsageServiceState, groupId = ""): boolean {
+  return previous.collection?.accountId === next.collection?.accountId
+    && (groupId !== "" || previous.collection?.defaultGroupId === next.collection?.defaultGroupId);
+}
+
+export function isUsageBlocked(state: UsageServiceState): boolean {
+  return state.collection?.ordinaryUsageAllowed === false
+    || state.snapshot?.accountHealth.ordinaryUsageAllowed === false;
 }
 
 /** Select from one shared read; never substitute another group for an explicit selection. */
@@ -434,7 +492,8 @@ export function selectUsageGroup(
       status: "error",
       snapshot: null,
       ...(group ? { groupLabel: group.label } : {}),
-      groupUnavailable: true,
+      // A rejected response cannot establish that a group has disappeared.
+      groupUnavailable: !(state.error instanceof InvalidRateLimitsError),
     };
   }
   const stale = group.snapshot.stale;

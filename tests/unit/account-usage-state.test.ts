@@ -66,6 +66,56 @@ test("account notification clears cached quota and token-only surfaces even with
   assert.equal(service.getTokenUsageState().snapshot?.capturedAt, 2);
 });
 
+test("account notifications clear tokens before notifying quota displays", async (t) => {
+  let notify!: () => void;
+  const service = new UsageService({
+    read: async () => collection("synthetic-A", true),
+    readTokenUsage: async () => tokens(1),
+    subscribeAccountUpdates: callback => { notify = callback; return () => {}; },
+    close: async () => {},
+  });
+  t.after(() => service.close());
+  const observed: Array<TokenUsageSnapshot | null> = [];
+  service.subscribe(state => {
+    if (state.status === "idle") observed.push(service.getTokenUsageState().snapshot);
+  });
+  await service.refresh();
+  await service.refreshTokenUsage();
+  assert.ok(service.getTokenUsageState().snapshot);
+  observed.length = 0;
+  notify();
+  assert.deepEqual(observed, [null]);
+});
+
+test("failing displays and diagnostics cannot interrupt clearing or reloading an account", async (t) => {
+  let notify!: () => void;
+  let changed = false;
+  const service = new UsageService({
+    read: async () => collection(null, null, changed ? 70 : 10),
+    readTokenUsage: async () => tokens(changed ? 2 : 1),
+    subscribeAccountUpdates: callback => { notify = callback; return () => {}; },
+    close: async () => {},
+  }, { onWarning: () => { throw new Error("log unavailable"); } });
+  t.after(() => service.close());
+  const quota: Array<number | undefined> = [];
+  const totals: Array<number | null | undefined> = [];
+  const broken = () => { if (changed) throw new Error("display unavailable"); };
+  service.subscribe(broken);
+  service.subscribeTokenUsage(broken);
+  service.subscribe(state => quota.push(state.snapshot?.fiveHour?.remainingPercent));
+  service.subscribeTokenUsage(state => totals.push(state.snapshot?.summary.lifetimeTokens));
+  await Promise.all([service.refresh(), service.refreshTokenUsage()]);
+  assert.equal(quota.at(-1), 90);
+  assert.equal(totals.at(-1), 1);
+  changed = true;
+  notify();
+  assert.equal(quota.at(-1), undefined);
+  assert.equal(totals.at(-1), undefined);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(quota.at(-1), 30);
+  assert.equal(totals.at(-1), 2);
+});
+
 test("an old quota response cannot overwrite data after an account notification", async (t) => {
   let notify!: () => void;
   const pending = deferred<UsageCollection>();
