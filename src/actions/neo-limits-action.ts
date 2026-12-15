@@ -19,9 +19,11 @@ import {
 } from "../services/usage-service.js";
 import {
   inspectorConnectionPayload,
+  quotaReading,
   isInspectorRefreshCommand,
   type InspectorSender,
 } from "../ui/inspector-connection.js";
+import { neoQuota } from "./quota-view.js";
 import { renderNeo } from "../render/neo-renderer.js";
 
 export type NeoTarget = {
@@ -92,24 +94,21 @@ export class NeoLimitsController {
     await this.service.refresh().catch(() => {});
   }
 
-  #sendStatus(neo: VisibleNeo): void {
+  #sendStatus(neo: VisibleNeo, group = selectUsageGroup(neo.state, neo.settings.limitGroupId)): void {
     if (this.#inspector?.id !== neo.target.id) return;
     void this.#inspector
-      .send(
-        inspectorConnectionPayload(
-          selectUsageGroup(neo.state, neo.settings.limitGroupId),
-        ),
-      )
+      .send(inspectorConnectionPayload(quotaReading(group)))
       .catch(() => {});
   }
 
   #render(neo: VisibleNeo): void {
     if (this.#visible.get(neo.target.id) !== neo) return;
-    this.#sendStatus(neo);
+    const { group, model } = neoQuota(neo.state, neo.settings);
+    this.#sendStatus(neo, group);
     const revision = ++neo.revision;
     const current = () =>
       this.#visible.get(neo.target.id) === neo && neo.revision === revision;
-    const canvas = `data:image/svg+xml,${encodeURIComponent(renderNeo(neo.state, neo.settings))}`;
+    const canvas = `data:image/svg+xml,${encodeURIComponent(renderNeo(model))}`;
     // A reappearing instance waits for the previous instance's in-flight writes.
     const operation = (this.#writes.get(neo.target.id) ?? Promise.resolve())
       .then(async () => {

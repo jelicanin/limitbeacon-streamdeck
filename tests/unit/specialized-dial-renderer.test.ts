@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+test("stale banner has a separate row from the card content", () => {
+  const svg = renderSpecializedDial({ type: "cards", activeIndex: 0, stale: true, staleAge: "12m", cards: [{ kind: "stat", label: "CREDIT BALANCE", value: "12.50", detail: "CODEX CREDITS", tone: "healthy" }] });
+  assert.match(svg, /transform="translate\(0 12\) scale\(1 0\.87\)"/);
+  assert.match(svg, /STALE · 12m/);
+});
+
 import {
   renderSpecializedDial,
   renderSpecializedDialTransition,
@@ -145,6 +151,21 @@ test("renders a concise unavailable state", () => {
   assert.match(svg, /class="card" stroke="none"/u);
 });
 
+test("one STALE label stays above both sliding cards in either direction", () => {
+  const from = cards({ stale: true });
+  const to = cards({ stale: true, cards: [
+    { kind: "stat", label: "7D TOTAL", value: "3.2M", detail: "TOKENS", tone: "healthy" },
+  ] });
+  for (const direction of [-1, 1] as const) {
+    for (const progress of [0, 0.25, 0.5, 0.75, 1]) {
+      const svg = renderSpecializedDialTransition(from, to, direction, progress);
+      assert.equal(svg.match(/>STALE</gu)?.length, 1);
+      assert.ok(svg.indexOf(">STALE<") > svg.lastIndexOf("</g>"));
+    }
+  }
+  assert.doesNotMatch(renderSpecializedDialTransition(cards(), cards(), 1, 0.5), />STALE</u);
+});
+
 test("slides the incoming specialized card over the current card", () => {
   const from = cards();
   const to = cards({
@@ -162,4 +183,20 @@ test("slides the incoming specialized card over the current card", () => {
   assert.match(svg, /class="incoming-page" transform="translate\(100 0\)"/u);
   assert.match(svg, />500K</u);
   assert.match(svg, />3\.2M</u);
+});
+
+test("large credit balances and spend amounts stay inside their cards without dropping digits", () => {
+  const values = ["1234567890.00", "123456789.99 / 987654321.50"];
+  const from = cards({ cards: [
+    { kind: "stat", value: values[0]!, label: "CREDIT BALANCE", detail: "CODEX CREDITS", tone: "healthy" },
+    { kind: "meter", value: "88%", label: "SPEND LEFT", detail: values[1]!, percent: 88, tone: "healthy" },
+  ] });
+  const to = { ...from, activeIndex: 1 };
+  const still = renderSpecializedDial(from) + renderSpecializedDial(to);
+  for (const svg of [still, renderSpecializedDialTransition(from, to, -1, 0.5)]) {
+    const labels = [...svg.matchAll(/<text [^>]*textLength="(\d+)"[^>]*>([^<]*)<\/text>/gu)];
+    for (const value of values) {
+      assert.ok(labels.some(([, width, text]) => text === value && Number(width) <= 152), value);
+    }
+  }
 });
