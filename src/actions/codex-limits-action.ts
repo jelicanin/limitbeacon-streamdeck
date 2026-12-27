@@ -34,6 +34,7 @@ export type KeyTarget = {
 };
 
 type VisibleKey = {
+  previewTimer: ReturnType<typeof setTimeout> | undefined;
   target: KeyTarget;
   settings: KeySettings;
   state: UsageServiceState;
@@ -60,6 +61,7 @@ export class CodexLimitsController {
     const key: VisibleKey = {
       target,
       settings,
+      previewTimer: undefined,
       state: { status: "idle", snapshot: null, error: null },
       unsubscribe: () => {},
     };
@@ -73,7 +75,9 @@ export class CodexLimitsController {
   }
 
   disappear(id: string): void {
-    this.#keys.get(id)?.unsubscribe();
+    const key = this.#keys.get(id);
+    clearTimeout(key?.previewTimer);
+    key?.unsubscribe();
     this.#keys.delete(id);
   }
 
@@ -82,6 +86,8 @@ export class CodexLimitsController {
     if (key === undefined) return;
     try {
       key.settings = normalizeKeySettings(rawSettings);
+      clearTimeout(key.previewTimer);
+      key.previewTimer = undefined;
       this.#render(key);
     } catch {
       void key.target.showAlert().catch(() => {});
@@ -101,6 +107,22 @@ export class CodexLimitsController {
   async keyDown(id: string): Promise<void> {
     const key = this.#keys.get(id);
     if (key === undefined) return;
+    const seconds = key.settings.previewSeconds;
+    if (seconds === undefined) return this.refresh(id);
+
+    // Keep the configured window intact, including across live usage updates.
+    clearTimeout(key.previewTimer);
+    key.previewTimer = setTimeout(() => {
+      if (this.#keys.get(id) !== key) return;
+      key.previewTimer = undefined;
+      this.#render(key);
+    }, seconds * 1000);
+    this.#render(key);
+  }
+
+  async refresh(id: string): Promise<void> {
+    const key = this.#keys.get(id);
+    if (key === undefined) return;
 
     try {
       await this.#service.refresh();
@@ -111,7 +133,9 @@ export class CodexLimitsController {
   }
 
   #render(key: VisibleKey): void {
-    const { group, model } = keyQuota(key.state, key.settings);
+    const { group, model } = keyQuota(key.state, key.previewTimer === undefined
+      ? key.settings
+      : { ...key.settings, window: "secondary" });
     const image = renderKey(model);
     void key.target.setImage(svgDataUrl(image)).catch(() => key.target.showAlert()).catch(() => {});
     this.#sendStatus(key, group);
@@ -160,7 +184,7 @@ export class CodexLimitsAction extends SingletonAction {
   }
 
   override async onSendToPlugin(event: SendToPluginEvent<JsonValue, JsonObject>): Promise<void> {
-    if (isRefreshCommand(event.payload)) await this.controller.keyDown(event.action.id);
+    if (isRefreshCommand(event.payload)) await this.controller.refresh(event.action.id);
   }
 }
 

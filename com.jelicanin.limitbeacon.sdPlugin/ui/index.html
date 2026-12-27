@@ -46,6 +46,24 @@
             <p class="help">The display shows the actual duration supplied by Codex. A missing selected window stays unavailable.</p>
           </fieldset>
 
+          <fieldset id="key-press-field" data-key-only hidden>
+            <legend>Key press</legend>
+            <label class="field"><span>On press</span>
+              <select id="key-press" name="keyPress">
+                <option value="refresh">Refresh usage</option>
+                <option value="preview">Show secondary</option>
+              </select>
+            </label>
+            <label class="field" id="preview-duration" hidden><span>Duration</span>
+              <select id="preview-seconds" name="previewSeconds">
+                <option value="3">3 seconds</option>
+                <option value="5" selected>5 seconds</option>
+                <option value="10">10 seconds</option>
+              </select>
+            </label>
+            <p class="help">Show secondary briefly displays the other window in this group. Press again to restart the timer.</p>
+          </fieldset>
+
           <div id="specialized-guide" class="specialized-guide" hidden>
             <strong id="specialized-guide-title">Dial</strong>
             <p id="specialized-guide-detail"></p>

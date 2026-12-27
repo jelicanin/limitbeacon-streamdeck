@@ -644,3 +644,30 @@ test("early connection edits preserve the host path and ignore obsolete desktop 
     }]);
   }
 });
+
+test("primary key preview is opt-in and saves the duration per key", () => {
+  const host = setup();
+  assert.ok(host.byId("key-press-field").hidden);
+  host.change("window", "primary");
+  assert.equal(host.byId("key-press-field").hidden, false);
+  assert.ok(host.byId("preview-duration").hidden);
+  const payload = () => host.sent.at(-1)!.payload as Record<string, unknown>;
+  assert.equal(payload().previewSeconds, undefined);
+  host.change("keyPress", "preview");
+  assert.equal(host.byId("preview-duration").hidden, false);
+  assert.equal(payload().previewSeconds, 5);
+  for (const seconds of [3, 10]) {
+    host.change("previewSeconds", String(seconds));
+    assert.equal(host.sent.at(-1)!.event, "setSettings");
+    assert.equal(payload().previewSeconds, seconds);
+    assert.equal(payload().window, "primary");
+  }
+  host.receiveSettings("didReceiveSettings", { window: "primary", previewSeconds: 3 });
+  assert.equal(host.byId("preview-seconds").value, "3");
+  host.change("keyPress", "refresh");
+  assert.equal(payload().previewSeconds, undefined);
+  host.change("keyPress", "preview");
+  host.change("window", "secondary");
+  assert.ok(host.byId("key-press-field").hidden);
+  assert.equal(payload().previewSeconds, undefined);
+});
