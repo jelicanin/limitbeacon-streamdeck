@@ -39,6 +39,7 @@ let groupsReceived = false;
 const thresholdError = requiredElement("threshold-error");
 const tabButtons = document.querySelectorAll<HTMLButtonElement>("[role=tab]");
 const keySettingNames = new Set([
+  "keyPress", "previewSeconds",
   "basis", "displayStyle", "resetStyle", "warningThreshold", "criticalThreshold", "limitGroupId", "window",
 ]);
 const defaults = normalizeConnectionSettings(undefined);
@@ -178,6 +179,8 @@ form.addEventListener("change", (event) => {
     return;
   }
   if (!isDialInspector && !isNeoInspector && keySettingNames.has(name)) {
+    if (name === "window") setField("keyPress", "refresh");
+    updatePreviewFields();
     const settings = readKeyForm();
     if (settings === null) return;
     send({
@@ -268,11 +271,21 @@ function configureInspector(): void {
   }
 }
 
+function updatePreviewFields(): void {
+  const primary = requiredElement<HTMLSelectElement>("quota-window").value === "primary";
+  const preview = requiredElement<HTMLSelectElement>("key-press").value === "preview";
+  requiredElement("key-press-field").hidden = !primary;
+  requiredElement("preview-duration").hidden = !primary || !preview;
+}
+
 function setKeyForm(raw: unknown): void {
   const { settings } = readStoredKeySettings(raw);
   selectedGroupId = settings.limitGroupId;
   renderGroupOptions();
   setField("window", settings.window);
+  setField("keyPress", settings.previewSeconds === undefined ? "refresh" : "preview");
+  setField("previewSeconds", settings.previewSeconds ?? 5);
+  updatePreviewFields();
   setField("basis", settings.basis);
   setField("displayStyle", settings.displayStyle);
   setField("resetStyle", settings.resetStyle);
@@ -332,6 +345,7 @@ function readKeyForm(): KeySettings | null {
     const settings = normalizeKeySettings({
       limitGroupId: selectedGroupId,
       window: data.get("window") ?? "automatic",
+      previewSeconds: data.get("keyPress") === "preview" ? Number(data.get("previewSeconds")) : undefined,
       basis: data.get("basis"),
       displayStyle: data.get("displayStyle"),
       resetStyle: data.get("resetStyle"),

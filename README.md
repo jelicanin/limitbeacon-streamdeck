@@ -16,7 +16,7 @@
 
 LimitBeacon is a free, open-source Stream Deck plugin for monitoring Codex usage limits included with supported ChatGPT plans. It keeps remaining or used percentages and reset times visible while you work.
 
-Press a key for an immediate refresh. Automatic updates, connection management, and caching are shared efficiently across every LimitBeacon key.
+By default, pressing a key refreshes usage immediately. Automatic updates, connection management, and caching are shared efficiently across every LimitBeacon key.
 
 ## What it shows
 
@@ -36,6 +36,8 @@ Press a key for an immediate refresh. Automatic updates, connection management, 
 ## Choose your view
 
 Use the compact horizontal meter or switch any key to a circular gauge. Each key shows one usage window with one progress indicator. In **General → Quota window**, choose **First available**, **Primary window**, or **Secondary window**. Add another key to display another window at the same time. Each key keeps its own display preference, remaining or used basis, and reset-time format.
+
+To see both windows on one key, select **Primary window** and set **Key press → On press** to **Show secondary**. Choose 3, 5 (default), or 10 seconds. Press again to restart the timer. The preview uses the same group's cached data and shows **Window unavailable** if the secondary window is missing. **Advanced → Test connection** still refreshes usage.
 
 When upgrading to 1.3.0, existing keys use **First available** until you select a window. An explicitly selected missing window shows **Window unavailable** rather than switching to another quota.
 
@@ -119,7 +121,7 @@ npm run build
 npx streamdeck restart com.jelicanin.limitbeacon
 ```
 
-Add **Codex Limits** to a Stream Deck key. Press the key to refresh immediately. Each key has its own display settings and color thresholds. All actions share the connection and refresh interval.
+Add **Codex Limits** to a Stream Deck key. By default, press the key to refresh immediately. Each key has its own display settings and color thresholds. All actions share the connection and refresh interval.
 
 ## Privacy and security
 

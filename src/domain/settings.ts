@@ -6,6 +6,7 @@ export type QuotaSelection = {
 };
 
 export type KeySettings = QuotaSelection & {
+  previewSeconds?: 3 | 5 | 10;
   basis: "remaining" | "used";
   displayStyle: "bars" | "rings";
   warningThreshold: number;
@@ -115,6 +116,11 @@ export function readStoredKeySettings(raw: unknown): { settings: KeySettings; er
   }
 
   const window = choice("window", ["automatic", "primary", "secondary"]);
+  const preview = input.previewSeconds;
+  const previewSeconds = preview === 3 || preview === 5 || preview === 10 ? preview : undefined;
+  if (preview !== undefined && previewSeconds === undefined) {
+    error ??= new TypeError("Preview duration must be 3, 5 or 10 seconds");
+  }
   const basis = choice("basis", ["remaining", "used"]);
   const displayStyle = choice("displayStyle", ["bars", "rings"]);
   const resetStyle = choice("resetStyle", ["countdown", "local-time"]);
@@ -136,6 +142,7 @@ export function readStoredKeySettings(raw: unknown): { settings: KeySettings; er
   return {
     settings: {
       limitGroupId: normalizeGroupSelection(input.limitGroupId),
+      ...(window === "primary" && previewSeconds !== undefined ? { previewSeconds } : {}),
       window, basis, displayStyle, warningThreshold, criticalThreshold, resetStyle,
     },
     error,

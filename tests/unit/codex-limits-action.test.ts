@@ -386,3 +386,83 @@ for (const ordinaryUsageAllowed of [false, true, null]) {
     }
   });
 }
+
+test("secondary preview survives updates, restarts on press and restores the primary window", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const service = new FakeService();
+  service.state = structuredClone(readyState);
+  const primary = service.state.snapshot!.fiveHour!;
+  primary.durationMinutes = 300;
+  service.state.snapshot!.weekly = { ...primary, durationMinutes: 10080, usedPercent: 100, remainingPercent: 0 };
+  const controller = new CodexLimitsController(service);
+  const key = new FakeKey("music");
+  const other = new FakeKey("standalone");
+  controller.appear(key, { window: "primary", previewSeconds: 5 });
+  controller.appear(other, { window: "primary" });
+  assert.match(latestSvg(key), />5H /);
+  await controller.keyDown(key.id);
+  assert.match(latestSvg(key), />7D /);
+  assert.match(latestSvg(key), />0%</);
+  t.mock.timers.tick(3000);
+  await controller.keyDown(key.id);
+  service.rerender();
+  t.mock.timers.tick(4999);
+  assert.match(latestSvg(key), />7D /);
+  assert.match(latestSvg(other), />5H /);
+  t.mock.timers.tick(1);
+  assert.match(latestSvg(key), />5H /);
+  assert.equal(service.refreshCount, 0);
+  await controller.keyDown(other.id);
+  assert.equal(service.refreshCount, 1);
+});
+
+test("missing secondary quota is explicit and profile switches cancel the preview", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const controller = new CodexLimitsController(new FakeService());
+  const key = new FakeKey("music");
+  controller.appear(key, { window: "primary", previewSeconds: 5 });
+  await controller.keyDown(key.id);
+  assert.match(latestSvg(key), /Window unavailable/);
+  controller.disappear(key.id);
+  controller.appear(key, { window: "primary" });
+  const count = key.images.length;
+  t.mock.timers.tick(5000);
+  assert.equal(key.images.length, count);
+});
+
+for (const seconds of [3, 10]) {
+  test(`preview lasts ${seconds}s and can be disabled while visible`, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const service = new FakeService();
+    const controller = new CodexLimitsController(service);
+    const key = new FakeKey("preview");
+    controller.appear(key, { window: "primary", previewSeconds: seconds });
+    await controller.keyDown(key.id);
+    t.mock.timers.tick(seconds * 1000 - 1);
+    assert.match(latestSvg(key), /Window unavailable/);
+    t.mock.timers.tick(1);
+    assert.match(latestSvg(key), />80%</);
+    await controller.keyDown(key.id);
+    controller.keySettingsChanged(key.id, { window: "primary" });
+    assert.match(latestSvg(key), />80%</);
+    const count = key.images.length;
+    t.mock.timers.tick(seconds * 1000);
+    assert.equal(key.images.length, count);
+    await controller.keyDown(key.id);
+    assert.equal(service.refreshCount, 1);
+  });
+}
+
+test("invalid preview durations cannot activate a timer or change the configured window", async () => {
+  const service = new FakeService();
+  const controller = new CodexLimitsController(service);
+  const key = new FakeKey("invalid");
+  controller.appear(key, { window: "primary", previewSeconds: -1 });
+  assert.equal(key.alertCount, 1);
+  await controller.keyDown(key.id);
+  assert.equal(service.refreshCount, 1);
+  controller.keySettingsChanged(key.id, { window: "secondary", previewSeconds: 5 });
+  await controller.keyDown(key.id);
+  assert.equal(service.refreshCount, 2);
+  assert.match(latestSvg(key), /Window unavailable/);
+});
